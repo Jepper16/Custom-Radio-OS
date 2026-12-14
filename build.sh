@@ -82,7 +82,13 @@ find "$INC/usr/lib/radio-os/app" -name '__pycache__' -prune -exec rm -rf {} +
 cp -a /usr/share/live/build/bootloaders config/
 find config/bootloaders -type f -name '*.cfg' -exec sed -i -E \
     -e 's/^([[:space:]]*)timeout[[:space:]]+[0-9]+/\1timeout 1/' \
-    -e 's/^([[:space:]]*)prompt[[:space:]]+1/\1prompt 0/' {} +
+    -e 's/^([[:space:]]*)prompt[[:space:]]+1/\1prompt 0/' \
+    -e '/^[[:space:]]*(insmod[[:space:]]+)?play([[:space:]]|$)/d' {} +
+# GRUB speelt standaard een toontje bij het opstarten (twee piepjes); dat moet eruit zijn.
+if grep -rqE '^[[:space:]]*play[[:space:]]' config/bootloaders; then
+    echo "FOUT: opstarttoon staat nog in de GRUB-configuratie" >&2
+    exit 1
+fi
 find config/bootloaders -type f -name 'grub.cfg' -exec sh -c \
     'printf "\nset timeout=0\nset timeout_style=hidden\n" >> "$1"' _ {} \;
 
