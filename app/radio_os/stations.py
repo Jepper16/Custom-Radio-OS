@@ -19,6 +19,13 @@ DEFAULT_STATE = {
     "rotation": 0,
     "autoplay": True,
     "scroll_invert": False,
+    # Let op: alleen sleutels die hier staan worden na een herstart weer ingelezen.
+    "alarm": None,          # wekker (zie alarm.py)
+    "weather": None,        # plaats voor het weer: {'name', 'detail', 'lat', 'lon'}
+    "output": None,         # gekozen Sonos-groep: {'sonos', 'name'}
+    "start": "radio",       # startscherm: 'radio' of 'home'
+    "news": "nos",          # nieuwsbron op het thuisscherm (news.ORDER)
+    "idle_clock": 5,        # minuten tot het klokscherm (0 = nooit)
 }
 
 

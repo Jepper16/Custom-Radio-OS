@@ -12,7 +12,9 @@ import pygame
 
 from . import alarm as A
 from . import logos as L
+from . import news as NEWS
 from . import player as P
+from . import sonos as SONOS
 from . import stations as S
 from . import system as SYS
 from . import weather as W
@@ -33,6 +35,11 @@ GOOD = (94, 200, 120)
 BAD = (235, 87, 87)
 
 SLEEP_STEPS = [0, 15, 30, 60, 90]
+IDLE_STEPS = [0, 2, 5, 15]   # minuten tot het klokscherm verschijnt (0 = nooit)
+
+
+def idle_text(mins):
+    return "Uit" if not mins else f"Na {mins} minuten"
 
 FONT_DIRS = ["/usr/share/fonts/truetype/dejavu"]
 
@@ -141,6 +148,14 @@ def draw_icon(surf, kind, rect, color):
         d = -1 if kind == "up" else 1
         pts = [(cx - s * 0.7, cy - d * s * 0.35), (cx + s * 0.7, cy - d * s * 0.35), (cx, cy + d * s * 0.5)]
         pygame.draw.polygon(surf, color, pts)
+    elif kind == "speaker":
+        body = [(cx - s * 0.9, cy - s * 0.35), (cx - s * 0.45, cy - s * 0.35), (cx + s * 0.1, cy - s * 0.85),
+                (cx + s * 0.1, cy + s * 0.85), (cx - s * 0.45, cy + s * 0.35), (cx - s * 0.9, cy + s * 0.35)]
+        pygame.draw.polygon(surf, color, body)
+        w = max(2, int(s * 0.14))
+        for r in (0.55, 0.95):
+            pygame.draw.arc(surf, color, pygame.Rect(cx - s * r + s * 0.2, cy - s * r, s * r * 2, s * r * 2),
+                            -0.8, 0.8, w)
     elif kind == "lock":
         bw, bh = s * 1.1, s * 0.85
         body = pygame.Rect(cx - bw / 2, cy - bh / 2 + s * 0.25, bw, bh)
@@ -451,14 +466,26 @@ class MainScreen(Screen):
         self.vol_rect = pygame.Rect(self.btn_vdown.rect.right + u * 2, vy + vb // 2 - u,
                                     self.btn_vup.rect.x - self.btn_vdown.rect.right - u * 4, u * 2)
         # navigatie onderaan
-        labels = [("Zoeken", lambda: app.push(SearchScreen(app))),
+        labels = [("Thuis", lambda: app.push(HomeScreen(app))),
+                  ("Zoeken", lambda: app.push(SearchScreen(app))),
                   ("Slaaptimer", app.cycle_sleep),
                   ("Instellingen", lambda: app.push(SettingsScreen(app)))]
         bw = (w - u * 2 * (len(labels) + 1)) / len(labels)
         ny = h - nav_h + u
         self.nav = [Button((u * 2 + i * (bw + u * 2), ny, bw, nav_h - u * 2), lbl, act)
                     for i, (lbl, act) in enumerate(labels)]
+        self.btn_sleep = self.nav[2]
+        self.btn_out = Button((0, 0, 1, 1), "", lambda: app.push(SoundScreen(app)), icon="speaker")
         self.buttons = [self.btn_play, self.btn_prev, self.btn_next, self.btn_vdown, self.btn_vup] + self.nav
+
+    def show_output(self):
+        return bool(self.app.sonos_groups) or self.app.player is not self.app.local_player
+
+    def tap(self, pos):
+        if self.show_output() and self.btn_out.hit(pos):
+            self.btn_out.action()
+            return True
+        return self._tap(pos)
 
     def draw_station(self, surf, rect, st, i):
         app = self.app
@@ -484,7 +511,7 @@ class MainScreen(Screen):
     def tap_station(self, i, st, pos, row):
         self.app.play_station(st)
 
-    def tap(self, pos):
+    def _tap(self, pos):
         if getattr(self, "weather_rect", None) and self.weather_rect.collidepoint(pos):
             self.app.open_weather()
             return True
@@ -520,22 +547,39 @@ class MainScreen(Screen):
             isz = int(app.bar_h * 0.72)
             draw_weather_icon(surf, W.describe(wx["code"], wx["is_day"])[1],
                               pygame.Rect(x + u * 2, cy - isz // 2, isz, isz))
-            blit_text(surf, app.fonts, W.temp_text(wx["temp"]), app.fs_normal, TEXT,
-                      (x + u * 2.5 + isz, cy), "midleft")
-        self.weather_rect = pygame.Rect(0, 0, app.w * 0.4, app.bar_h)
+            x = blit_text(surf, app.fonts, W.temp_text(wx["temp"]), app.fs_normal, TEXT,
+                          (x + u * 2.5 + isz, cy), "midleft").right
+        self.weather_rect = pygame.Rect(0, 0, x + u * 2, app.bar_h)
         clock = blit_text(surf, app.fonts, time.strftime("%H:%M"), app.fs_large, TEXT,
                           (app.w - u * 2, app.bar_h // 2), "midright", bold=True)
         left = clock.x
         if app.battery:
             left = draw_battery(surf, app, app.battery, clock.x - u * 2, app.bar_h // 2)
         cfg = A.config(app.lib.state)
+        show_out = self.show_output()
         if cfg["on"]:
-            blit_text(surf, app.fonts, f"Wekker {A.time_text(cfg)}", app.fs_small, MUTED,
-                      (left - u * 3, app.bar_h // 2), "midright")
+            alarm = f"Wekker {A.time_text(cfg)}"
+            aw = app.fonts.get(app.fs_small).size(alarm)[0]
+            # in een smal (staand) scherm gaat de luidsprekerknop voor
+            if not show_out or (left - u * 3 - aw) - self.weather_rect.right > u * 30:
+                left = blit_text(surf, app.fonts, alarm, app.fs_small, MUTED, (left - u * 3, cy), "midright").x
+        if show_out:
+            free = pygame.Rect(self.weather_rect.right + u, u, left - self.weather_rect.right - u * 3, app.bar_h - u * 2)
+            label = app.output_name()
+            pw = min(free.w, app.fonts.get(app.fs_normal).size(label)[0] + app.bar_h + u * 3)
+            self.btn_out.rect = pygame.Rect(0, 0, max(pw, app.bar_h), free.h)
+            self.btn_out.rect.center = free.center
+            self.btn_out.label = label
+            self.btn_out.draw(surf, app, app.pressed(self.btn_out.rect))
+            if app.player is not app.local_player:
+                pygame.draw.rect(surf, ACCENT, self.btn_out.rect, max(2, u // 3), border_radius=int(u * 1.6))
+        # slaaptimer: resterende tijd op de eigen knop
         if app.sleep_until:
             mins = max(0, int((app.sleep_until - time.monotonic() + 59) // 60))
-            blit_text(surf, app.fonts, f"Slaaptimer: {mins} min", app.fs_small, ACCENT,
-                      (app.w // 2, app.bar_h // 2), "center")
+            self.btn_sleep.label = f"Slaaptimer · {mins} min"
+            self.btn_sleep.style = "accent"
+        else:
+            self.btn_sleep.label, self.btn_sleep.style = "Slaaptimer", "normal"
 
         # 'nu speelt'-paneel
         r = self.np_rect
@@ -588,6 +632,233 @@ class MainScreen(Screen):
                       self.list.rect.center, "center")
         for b in self.nav:
             b.draw(surf, app, app.pressed(b.rect))
+
+
+class HomeScreen(Screen):
+    """Thuisscherm: klok, weer met buienradar, nieuws en onderaan een kleine radiobediening."""
+
+    def layout(self, w, h):
+        app = self.app
+        u = app.u
+        self.landscape = w >= h * 1.1
+        mini_h = int(app.bar_h * 1.35)
+        self.mini = pygame.Rect(u * 2, h - mini_h - u * 2, w - u * 4, mini_h)
+        top = u * 2
+        if self.landscape:
+            lw = int(w * 0.56)
+            self.clock_rect = pygame.Rect(u * 3, top, lw - u * 4, int(h * 0.36))
+            self.news_rect = pygame.Rect(u * 2, self.clock_rect.bottom, lw - u * 3, self.mini.y - self.clock_rect.bottom - u * 2)
+            self.wx_rect = pygame.Rect(lw + u, top, w - lw - u * 3, self.mini.y - top - u * 2)
+        else:
+            self.clock_rect = pygame.Rect(u * 3, top, w - u * 6, int(h * 0.23))
+            self.wx_rect = pygame.Rect(u * 2, self.clock_rect.bottom, w - u * 4, int(h * 0.34))
+            self.news_rect = pygame.Rect(u * 2, self.wx_rect.bottom + u * 2, w - u * 4,
+                                         self.mini.y - self.wx_rect.bottom - u * 4)
+        m = self.mini
+        b = m.h - u * 2
+        rw = int(b * (2.6 if self.landscape else 1.8))
+        self.btn_radio = Button((m.right - u - rw, m.y + u, rw, b), "Radio", app.pop)
+        self.btn_next = Button((self.btn_radio.rect.x - u * 2 - b, m.y + u, b, b), icon="next",
+                               action=lambda: app.step_station(1), style="ghost")
+        self.btn_play = Button((self.btn_next.rect.x - u - b, m.y + u, b, b), icon="play",
+                               action=app.toggle_play, style="accent")
+        self.buttons = [self.btn_radio, self.btn_next, self.btn_play]
+        self.news_rows = []
+
+    def tap(self, pos):
+        if super().tap(pos):
+            return True
+        app = self.app
+        if self.wx_rect.collidepoint(pos):
+            app.open_weather()
+            return True
+        for rect, item in self.news_rows:
+            if rect.collidepoint(pos):
+                app.dialog = Dialog(app, item["title"], item["summary"] or "Geen samenvatting.",
+                                    [("Sluiten", None, "accent")])
+                return True
+        if self.mini.collidepoint(pos):
+            app.pop()
+            return True
+        return False
+
+    def key(self, ev):
+        if ev.key == pygame.K_ESCAPE:
+            self.app.pop()
+            return True
+        return False
+
+    def draw(self, surf):
+        app = self.app
+        u = app.u
+        # klok en datum
+        c = self.clock_rect
+        size = int(min(c.h * 0.55, c.w * 0.36))
+        r = blit_text(surf, app.fonts, time.strftime("%H:%M"), size, TEXT, (c.x, c.y), bold=True)
+        today = datetime.date.today()
+        date = f"{W.DAYS_LONG[today.weekday()]} {today.day} {W.MONTHS_LONG[today.month - 1]}"
+        r = blit_text(surf, app.fonts, date, app.fs_large, MUTED, (c.x + u * 0.5, r.bottom))
+        info = []
+        cfg = A.config(app.lib.state)
+        if cfg["on"]:
+            info.append(f"Wekker {A.time_text(cfg)}")
+        if app.battery:
+            info.append(f"Accu {app.battery['percent']}%")
+        if app.net[0] not in ("wifi", "ethernet"):
+            info.append("Geen netwerk")
+        if info and r.bottom + app.fs_small < c.bottom + u * 4:
+            blit_text(surf, app.fonts, " · ".join(info), app.fs_small,
+                      BAD if "Geen netwerk" in info else MUTED, (c.x + u * 0.5, r.bottom + u))
+        self.draw_weather(surf)
+        self.draw_news(surf)
+        self.draw_mini(surf)
+
+    def draw_weather(self, surf):
+        app = self.app
+        u = app.u
+        r = self.wx_rect
+        pygame.draw.rect(surf, PANEL, r, border_radius=int(u * 2))
+        wx = app.weather
+        if not app.weather_place():
+            blit_text(surf, app.fonts, "Weer", app.fs_large, TEXT, (r.x + u * 3, r.y + u * 3), bold=True)
+            for i, line in enumerate(wrap(app.fonts.get(app.fs_small), "Tik hier en vul je woonplaats in om "
+                                          "het weer en de buienradar te zien.", r.w - u * 6, 3)):
+                blit_text(surf, app.fonts, line, app.fs_small, MUTED, (r.x + u * 3, r.y + u * 10 + i * app.fs_small * 1.4))
+            return
+        if not wx:
+            blit_text(surf, app.fonts, "Weer ophalen…", app.fs_normal, MUTED, (r.x + u * 3, r.y + u * 3))
+            return
+        desc, icon = W.describe(wx["code"], wx["is_day"])
+        isz = int(min(r.h * 0.26, r.w * 0.3))
+        draw_weather_icon(surf, icon, pygame.Rect(r.x + u * 2, r.y + u * 2, isz, isz))
+        tr = blit_text(surf, app.fonts, W.temp_text(wx["temp"]), int(app.fs_huge * 1.3), TEXT,
+                       (r.x + u * 4 + isz, r.y + u * 2), bold=True)
+        place = (app.weather_place() or {}).get("name", "")
+        dr = blit_text(surf, app.fonts, desc, app.fs_normal, TEXT, (r.x + u * 4 + isz, tr.bottom),
+                       max_w=r.right - tr.x - u * 2)
+        pr = blit_text(surf, app.fonts, place, app.fs_small, MUTED, (r.x + u * 4 + isz, dr.bottom),
+                       max_w=r.right - tr.x - u * 2)
+        y = max(r.y + u * 3 + isz, pr.bottom + u)
+        # buienradar: neerslag per kwartier, twee uur vooruit
+        rain = wx.get("rain") or []
+        if rain:
+            blit_text(surf, app.fonts, W.rain_text(rain), app.fs_small, TEXT, (r.x + u * 3, y))
+            y += app.fs_small * 1.5
+            gh = int(r.h * 0.17)
+            g = pygame.Rect(r.x + u * 3, y, r.w - u * 6, gh)
+            pygame.draw.line(surf, LINE, (g.x, g.bottom), (g.right, g.bottom), 2)
+            n = len(rain)
+            bw = g.w / n
+            for i, (_, mm) in enumerate(rain):
+                hgt = 0 if mm < W.WET_MM else max(u, min(1.0, mm / 2.0) * g.h)
+                if hgt:
+                    pygame.draw.rect(surf, (90, 160, 255), (g.x + i * bw + 2, g.bottom - hgt, bw - 4, hgt),
+                                     border_radius=max(1, u // 2))
+            for i in (0, n // 2, n - 1):
+                label = "Nu" if i == 0 else rain[i][0]
+                anchor = "topleft" if i == 0 else ("topright" if i == n - 1 else "midtop")
+                x = g.x if i == 0 else (g.right if i == n - 1 else g.x + (i + 0.5) * bw)
+                blit_text(surf, app.fonts, label, app.fs_small, MUTED, (x, g.bottom + u * 0.5), anchor)
+            y = g.bottom + app.fs_small * 1.8
+        # komende dagen
+        names = ["Vandaag", "Morgen"]
+        rh = max(app.fs_normal * 1.6, u * 6)
+        for i, d in enumerate(wx.get("days") or []):
+            if y + rh > r.bottom - u:
+                break
+            try:
+                day = datetime.date.fromisoformat(d["date"])
+                name = names[i] if i < 2 else W.DAYS_LONG[day.weekday()].capitalize()
+            except ValueError:
+                name = d["date"]
+            draw_weather_icon(surf, W.describe(d["code"])[1], pygame.Rect(r.x + u * 2, y, rh, rh))
+            blit_text(surf, app.fonts, name, app.fs_normal, TEXT, (r.x + u * 3 + rh, y + rh / 2), "midleft")
+            blit_text(surf, app.fonts, f"{W.temp_text(d['max'])} / {W.temp_text(d['min'])}", app.fs_normal,
+                      MUTED, (r.right - u * 3, y + rh / 2), "midright")
+            y += rh
+
+    def draw_news(self, surf):
+        app = self.app
+        u = app.u
+        r = self.news_rect
+        self.news_rows = []
+        key = app.lib.state.get("news", "nos")
+        if key == "off" or r.h < app.fs_normal * 3:
+            return
+        y = r.y + u
+        blit_text(surf, app.fonts, f"Nieuws · {NEWS.source_name(key)}", app.fs_small, ACCENT, (r.x + u, y), bold=True)
+        y += app.fs_small * 1.6
+        if not app.news:
+            msg = "Nieuws ophalen…" if app.net[0] in ("wifi", "ethernet") else "Geen internet"
+            blit_text(surf, app.fonts, msg, app.fs_normal, MUTED, (r.x + u, y))
+            return
+        rh = int(app.fs_normal * 1.9)
+        for item in app.news:
+            if y + rh > r.bottom:
+                break
+            row = pygame.Rect(r.x, y, r.w, rh)
+            if app.pressed(row) and not app.dragging:
+                pygame.draw.rect(surf, PANEL, row, border_radius=int(u * 1.2))
+            pygame.draw.circle(surf, MUTED, (r.x + u * 1.6, row.centery), max(2, u * 0.4))
+            blit_text(surf, app.fonts, item["title"], app.fs_normal, TEXT, (r.x + u * 3.5, row.centery), "midleft",
+                      max_w=r.w - u * 4.5)
+            self.news_rows.append((row, item))
+            y += rh
+
+    def draw_mini(self, surf):
+        app = self.app
+        u = app.u
+        m = self.mini
+        pygame.draw.rect(surf, PANEL, m, border_radius=int(u * 2))
+        lr = pygame.Rect(m.x + u, m.y + u, m.h - u * 2, m.h - u * 2)
+        if app.current_station:
+            draw_logo(surf, app, app.current_station, lr)
+        x = (lr.right if app.current_station else m.x) + u * 2
+        maxw = self.btn_play.rect.x - x - u * 2
+        name = app.current_name or "Geen zender gekozen"
+        blit_text(surf, app.fonts, name, app.fs_normal, TEXT, (x, m.centery + 1), "bottomleft", bold=True, max_w=maxw)
+        sub = app.player.title or (f"Op {app.output_name()}" if app.player is not app.local_player else
+                                   ("Speelt" if app.player.state == P.PLAYING else "Tik op Radio voor alle zenders"))
+        blit_text(surf, app.fonts, sub, app.fs_small, MUTED, (x, m.centery + 2), "topleft", max_w=maxw)
+        self.btn_play.icon = "stop" if app.player.want_url else "play"
+        for b in self.buttons:
+            b.draw(surf, app, app.pressed(b.rect))
+
+
+class ClockScreen(Screen):
+    """Rustig klokscherm als er een tijdje niets aangeraakt is. Een tik brengt je terug."""
+
+    def draw(self, surf):
+        app = self.app
+        u = app.u
+        surf.fill((0, 0, 0))
+        night = not 7 <= datetime.datetime.now().hour < 22
+        col = (110, 110, 118) if night else (200, 204, 212)
+        dim = (70, 70, 78) if night else MUTED
+        size = int(min(app.h * 0.38, app.w * 0.3))
+        r = blit_text(surf, app.fonts, time.strftime("%H:%M"), size, col, (app.w // 2, app.h * 0.42), "center",
+                      bold=True)
+        today = datetime.date.today()
+        line = f"{W.DAYS_LONG[today.weekday()]} {today.day} {W.MONTHS_LONG[today.month - 1]}"
+        if app.weather:
+            line += f"  ·  {W.temp_text(app.weather['temp'])} {W.describe(app.weather['code'], app.weather['is_day'])[0].lower()}"
+        r = blit_text(surf, app.fonts, line, app.fs_large, dim, (app.w // 2, r.bottom + u * 2), "midtop")
+        if app.player.want_url and app.current_name:
+            now = app.current_name + (f" – {app.player.title}" if app.player.title else "")
+            blit_text(surf, app.fonts, now, app.fs_normal, dim, (app.w // 2, r.bottom + u * 3), "midtop",
+                      max_w=app.w - u * 8)
+        cfg = A.config(app.lib.state)
+        if cfg["on"]:
+            blit_text(surf, app.fonts, f"Wekker {A.time_text(cfg)}", app.fs_small, dim,
+                      (app.w // 2, app.h - u * 4), "midbottom")
+
+    def tap(self, pos):
+        self.app.pop()
+        return True
+
+    def key(self, ev):
+        self.app.pop()
+        return True
 
 
 class SearchScreen(Screen):
@@ -841,6 +1112,12 @@ class SettingsScreen(MenuScreen):
         rows += [
             {"label": "Weer", "sub": app.weather_place()["name"] if app.weather_place()
              else "Plaats instellen voor het weer bovenin", "action": app.open_weather},
+            {"label": "Startscherm", "sub": "Thuisscherm" if app.lib.state.get("start") == "home" else "Radio",
+             "action": self.toggle_start},
+            {"label": "Nieuws op het thuisscherm", "sub": NEWS.source_name(app.lib.state.get("news", "nos")),
+             "action": self.next_news},
+            {"label": "Klokscherm bij niets doen", "sub": idle_text(app.lib.state.get("idle_clock", 5)),
+             "action": self.next_idle},
             {"label": "Wekker", "sub": A.summary(A.config(app.lib.state)),
              "action": lambda: app.push(AlarmScreen(app))},
             {"label": "Eerder gespeeld", "sub": f"De laatste {len(app.history)} nummers" if app.history
@@ -870,6 +1147,24 @@ class SettingsScreen(MenuScreen):
             {"label": f"Radio OS {VERSION}", "sub": "Alleen radio – verder niets."},
         ]
         return rows
+
+    def toggle_start(self):
+        st = self.app.lib.state
+        st["start"] = "radio" if st.get("start") == "home" else "home"
+        self.app.lib.save_state()
+
+    def next_news(self):
+        st = self.app.lib.state
+        cur = st.get("news", "nos")
+        st["news"] = NEWS.ORDER[(NEWS.ORDER.index(cur) + 1) % len(NEWS.ORDER)] if cur in NEWS.ORDER else "nos"
+        self.app.lib.save_state()
+        self.app.refresh_news()
+
+    def next_idle(self):
+        st = self.app.lib.state
+        cur = st.get("idle_clock", 5)
+        st["idle_clock"] = IDLE_STEPS[(IDLE_STEPS.index(cur) + 1) % len(IDLE_STEPS)] if cur in IDLE_STEPS else 5
+        self.app.lib.save_state()
 
     def toggle_scroll(self):
         st = self.app.lib.state
@@ -1209,34 +1504,57 @@ class SoundScreen(MenuScreen):
         super().tick()
 
     def rows(self):
+        app = self.app
+        local = app.player is app.local_player
         rows = [{"label": self.status, "info": True}]
         for o in self.outputs:
-            rows.append({"label": o["label"], "sub": ("In gebruik · " if o["active"] else "") + o["sub"],
-                         "out": o, "style": "accent" if o["active"] else None})
+            active = o["active"] and local
+            rows.append({"label": o["label"], "sub": ("In gebruik · " if active else "") + o["sub"],
+                         "out": o, "active": active, "style": "accent" if active else None})
         if self.bt_ok:
             rows.append({"label": "Bluetooth-luidspreker of -koptelefoon",
-                         "sub": "Koppelen en verbinden", "action": lambda: self.app.push(BluetoothScreen(self.app))})
+                         "sub": "Koppelen en verbinden", "action": lambda: app.push(BluetoothScreen(app))})
+        if app.sonos_groups or not local:
+            rows.append({"label": "Sonos – de speaker haalt de zender zelf op", "info": True})
+            for g in app.sonos_groups:
+                active = not local and app.player.group["id"] == g["id"]
+                rooms = len(g["rooms"])
+                sub = ("In gebruik · " if active else "") + ("Sonos" if rooms == 1 else f"Sonos-groep · {rooms} ruimtes")
+                rows.append({"label": g["name"], "sub": sub, "sonos": g, "active": active,
+                             "style": "accent" if active else None})
+        rows.append({"label": "Sonos-speakers zoeken", "sub": "Speakers op hetzelfde wifi-netwerk",
+                     "action": self.scan_sonos})
         return rows
+
+    def scan_sonos(self):
+        self.app.rescan_sonos()
+        self.app.toast("Zoeken naar Sonos-speakers…")
 
     def draw_row(self, surf, rect, row, i):
         if row.get("info"):
             draw_info_row(surf, self.app, rect, row)
             return
         super().draw_row(surf, rect, row, i)
-        o = row.get("out")
-        if o and o["active"]:
+        if row.get("active"):
             app = self.app
             inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
             draw_icon(surf, "check", pygame.Rect(inner.right - inner.h, inner.y, inner.h, inner.h), GOOD)
 
     def tap_row(self, i, row, pos, rect):
+        app = self.app
         if row.get("action"):
             row["action"]()
             return
-        o = row.get("out")
-        if not o or o["active"]:
+        if row.get("sonos"):
+            app.select_output(row["sonos"])
             return
-        app = self.app
+        o = row.get("out")
+        if not o:
+            return
+        if app.player is not app.local_player:
+            app.select_output(None)       # terug naar deze radio
+        if o["active"]:
+            return
 
         def done(res, err):
             ok, msg = res if res else (False, str(err))
@@ -1793,6 +2111,9 @@ class App:
         runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
         self.player = P.Player(os.path.join(runtime, "radio-os-mpv.sock"),
                                volume=self.lib.state.get("volume", 60))
+        self.local_player = self.player
+        self.sonos_groups = []
+        self._next_sonos = 0
         self.current_url = None
         self.current_name = None
         self.current_station = None
@@ -1814,6 +2135,9 @@ class App:
         self.touchpad_until = 0.0
         self.weather = None
         self._next_weather = 0
+        self.news = []
+        self._next_news = 0
+        self.last_input = time.monotonic()
         self.history = S.load_history()
         self._last_title = None
         self.alarm_next = None
@@ -1836,6 +2160,8 @@ class App:
             st = self.lib.stations[i] if i >= 0 else {"name": self.lib.state.get("last_name") or "Radio",
                                                       "url": url}
             self.play_station(st, save=False)
+        if self.lib.state.get("start") == "home" and not targets:
+            self.push(HomeScreen(self))
 
     def installer_targets(self):
         if os.environ.get("RADIO_NO_INSTALLER"):
@@ -1964,7 +2290,7 @@ class App:
     def play_station(self, st, save=True):
         self.current_url, self.current_name = st["url"], st["name"]
         self.current_station = st
-        self.player.play(st["url"])
+        self.player.play(st["url"], st["name"])
         self.lib.state["last_url"], self.lib.state["last_name"] = st["url"], st["name"]
         if save:
             self.lib.save_state()
@@ -1978,7 +2304,7 @@ class App:
         if self.player.want_url:
             self.player.stop()
         elif self.current_url:
-            self.player.play(self.current_url)
+            self.player.play(self.current_url, self.current_name)
         elif self.lib.stations:
             self.play_station(self.lib.stations[0])
 
@@ -1993,8 +2319,9 @@ class App:
     def set_volume(self, v):
         self.alarm_fade = None  # zelf aan het volume gedraaid: wekker niet verder laten oplopen
         self.player.set_volume(v)
-        self.lib.state["volume"] = self.player.volume
-        self._state_dirty_at = time.monotonic() + 2
+        if self.player is self.local_player:
+            self.lib.state["volume"] = self.player.volume
+            self._state_dirty_at = time.monotonic() + 2
 
     def change_volume(self, d):
         self.set_volume(self.player.volume + d)
@@ -2008,6 +2335,83 @@ class App:
         else:
             self.sleep_until = None
             self.toast("Slaaptimer uit")
+
+    # ---------------------------------------------------------- nieuws en klokscherm
+    def refresh_news(self):
+        self.news = []
+        self._next_news = 0
+
+    def news_tick(self, now):
+        key = self.lib.state.get("news", "nos")
+        if key not in NEWS.SOURCES:
+            self.news = []
+            return
+        if now < self._next_news or self.net[0] not in ("wifi", "ethernet"):
+            return
+        self._next_news = now + 300
+
+        def done(res, err):
+            if res and self.lib.state.get("news", "nos") == key:
+                self.news = res
+                self._next_news = time.monotonic() + NEWS.REFRESH_S
+        self.run_bg(lambda: NEWS.fetch(key), done)
+
+    def idle_tick(self, now):
+        mins = self.lib.state.get("idle_clock", 5)
+        if not mins or now - self.last_input < mins * 60:
+            return
+        self.last_input = now
+        if self.dark or self.dialog or self.busy or isinstance(
+                self.screen, (ClockScreen, InstallScreen, UpdateScreen, TextInputScreen)):
+            return
+        self.push(ClockScreen(self))
+
+    # ---------------------------------------------------------- sonos
+    def output_name(self):
+        return self.player.name if self.player is not self.local_player else "Deze radio"
+
+    def sonos_tick(self, now):
+        if now < self._next_sonos or self.net[0] not in ("wifi", "ethernet"):
+            return
+        self._next_sonos = now + (600 if self.sonos_groups else 120)
+
+        def done(res, err):
+            if err:
+                return
+            self.sonos_groups = res or []
+            saved = self.lib.state.get("output") or {}
+            if saved.get("sonos") and self.player is self.local_player:
+                g = next((g for g in self.sonos_groups if g["id"] == saved["sonos"]), None)
+                if g:
+                    self.select_output(g, save=False)
+        self.run_bg(SONOS.find_groups, done)
+
+    def rescan_sonos(self):
+        self._next_sonos = 0
+
+    def select_output(self, group, save=True):
+        """group=None: deze radio zelf; anders een Sonos-groep."""
+        old = self.player
+        if group is None and old is self.local_player:
+            return
+        if group is not None and old is not self.local_player and old.group["id"] == group["id"]:
+            return
+        playing = old.want_url is not None
+        old.stop()
+        if old is not self.local_player:
+            old.shutdown()
+        self.alarm_fade = None
+        if group is None:
+            self.player = self.local_player
+            self.player.set_volume(self.lib.state.get("volume", 60))
+        else:
+            self.player = SONOS.SonosPlayer(group)
+        if playing and self.current_url:
+            self.player.play(self.current_url, self.current_name)
+        if save:
+            self.lib.state["output"] = {"sonos": group["id"], "name": group["name"]} if group else None
+            self.lib.save_state()
+            self.toast(f"Speelt nu op {self.output_name()}")
 
     # ---------------------------------------------------------- weer
     def weather_place(self):
@@ -2161,6 +2565,8 @@ class App:
 
     # ---------------------------------------------------------- invoer
     def handle(self, ev):
+        if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN, pygame.MOUSEWHEEL):
+            self.last_input = time.monotonic()
         if ev.type == pygame.QUIT:
             self.running = False
             return
@@ -2284,6 +2690,9 @@ class App:
         self.logos.poll()
         self.alarm_tick(now)
         self.weather_tick(now)
+        self.sonos_tick(now)
+        self.news_tick(now)
+        self.idle_tick(now)
         self.record_title()
         if self.sleep_until and now >= self.sleep_until:
             self.sleep_until, self.sleep_index = None, 0
@@ -2351,4 +2760,6 @@ class App:
         finally:
             self.lib.save_state()
             self.player.shutdown()
+            if self.player is not self.local_player:
+                self.local_player.shutdown()
             pygame.quit()

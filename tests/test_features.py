@@ -182,7 +182,7 @@ def test_update_screen(monkeypatch):
 
 def test_settings_has_update_and_sound():
     app = make_app()
-    tap(app, app.screen.nav[2].rect.center)
+    tap(app, app.screen.nav[-1].rect.center)
     labels = [r.get("label") for r in app.screen.rows()]
     assert "Geluid" in labels and "Bijwerken" in labels
 
@@ -436,3 +436,219 @@ def test_weather(monkeypatch):
     for _ in range(3):
         app.step()
     assert asked == [(52.09, 5.12)]        # niet bij elk beeld opnieuw ophalen
+
+
+class FakeSonos:
+    """Een nep-Sonos op localhost die de UPnP-opdrachten beantwoordt zoals een echte speaker."""
+
+    def __init__(self):
+        import http.server
+        import threading
+        from xml.sax.saxutils import escape
+        self.calls = []
+        self.volume = 25
+        self.state = "STOPPED"
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                action = self.headers["SOAPACTION"].strip('"').split("#")[1]
+                fake.calls.append((self.path, action, body))
+                out = ""
+                if action == "GetZoneGroupState":
+                    port = fake.port
+                    zgs = ('<ZoneGroupState><ZoneGroups>'
+                           f'<ZoneGroup Coordinator="RINCON_A" ID="g1">'
+                           f'<ZoneGroupMember UUID="RINCON_A" ZoneName="Woonkamer" Location="http://127.0.0.1:{port}/x.xml"/>'
+                           f'<ZoneGroupMember UUID="RINCON_S" ZoneName="Woonkamer" Invisible="1" Location="http://127.0.0.9:{port}/x.xml"/>'
+                           f'<ZoneGroupMember UUID="RINCON_B" ZoneName="Keuken" Location="http://127.0.0.2:{port}/x.xml"/>'
+                           '</ZoneGroup>'
+                           f'<ZoneGroup Coordinator="RINCON_C" ID="g2">'
+                           f'<ZoneGroupMember UUID="RINCON_C" ZoneName="Badkamer" Location="http://127.0.0.1:{port}/x.xml"/>'
+                           '</ZoneGroup></ZoneGroups></ZoneGroupState>')
+                    out = f"<ZoneGroupState>{escape(zgs)}</ZoneGroupState>"
+                elif action == "GetGroupVolume":
+                    out = f"<CurrentVolume>{fake.volume}</CurrentVolume>"
+                elif action == "SetGroupVolume":
+                    fake.volume = int(body.split("<DesiredVolume>")[1].split("<")[0])
+                elif action == "Play":
+                    fake.state = "PLAYING"
+                elif action == "Stop":
+                    fake.state = "STOPPED"
+                elif action == "GetTransportInfo":
+                    out = f"<CurrentTransportState>{fake.state}</CurrentTransportState>"
+                elif action == "GetPositionInfo":
+                    meta = ('<DIDL-Lite><item><r:streamContent>Artiest - Nummer &amp; zo</r:streamContent>'
+                            '</item></DIDL-Lite>')
+                    out = f"<TrackMetaData>{escape(meta)}</TrackMetaData>"
+                xml = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+                       f'<s:Body><u:{action}Response xmlns:u="urn:x">{out}</u:{action}Response></s:Body></s:Envelope>')
+                data = xml.encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def actions(self):
+        return [c[1] for c in self.calls]
+
+
+def _wait(app, cond, n=200):
+    for _ in range(n):
+        app.step()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_sonos(monkeypatch):
+    from radio_os import sonos as SO
+    from radio_os import player as PL
+    fake = FakeSonos()
+    monkeypatch.setattr(SO, "PORT", fake.port)
+    groups = SO.groups("127.0.0.1")
+    assert [g["name"] for g in groups] == ["Badkamer", "Woonkamer + Keuken"]   # sub/surround niet dubbel
+    assert groups[1]["ip"] == "127.0.0.1" and groups[1]["id"] == "RINCON_A"
+    assert SO.stream_uri("http://icecast.omroep.nl/radio1") == "x-rincon-mp3radio://icecast.omroep.nl/radio1"
+    assert SO.stream_uri("https://x/y") == "https://x/y"
+
+    monkeypatch.setattr(SO, "find_groups", lambda timeout=2.0: groups)
+    app = make_app()
+    app.net = ("wifi", "Thuis")
+    app._next_sonos = 0
+    assert _wait(app, lambda: app.sonos_groups)
+    app.play_station(app.lib.stations[0])
+    app.push(ui.SoundScreen(app))
+    app.step()
+    row = next(r for r in app.screen.rows() if r.get("sonos") and r["label"] == "Woonkamer + Keuken")
+    assert "Sonos-groep · 2 ruimtes" in row["sub"]
+    app.screen.tap_row(0, row, (0, 0), pygame.Rect(0, 0, 10, 10))
+    assert app.player is not app.local_player and app.output_name() == "Woonkamer + Keuken"
+    assert app.local_player.want_url is None                       # niet tegelijk op beide
+    assert _wait(app, lambda: "Play" in fake.actions() and app.player.volume == 25)
+    set_uri = next(c[2] for c in fake.calls if c[1] == "SetAVTransportURI")
+    assert app.lib.stations[0]["name"] in set_uri.replace("&amp;", "&") or "dc:title" in set_uri
+    app.player._quiet_until = 0
+    app.player._next_poll = 0
+    assert _wait(app, lambda: app.player.title == "Artiest - Nummer & zo" and app.player.state == PL.PLAYING)
+    vol_before = app.lib.state["volume"]
+    app.change_volume(5)
+    assert _wait(app, lambda: fake.volume == 30)
+    assert app.lib.state["volume"] == vol_before                   # eigen volume blijft bewaard
+    assert app.lib.state["output"]["sonos"] == "RINCON_A"
+    # terug naar deze radio
+    local = next(r for r in app.screen.rows() if r.get("label") == "Sonos-speakers zoeken")
+    assert local
+    app.select_output(None)
+    assert app.player is app.local_player and app.lib.state["output"] is None
+    assert _wait(app, lambda: fake.state == "STOPPED")
+    # na een herstart wordt de bewaarde Sonos weer gekozen
+    app.lib.state["output"] = {"sonos": "RINCON_C", "name": "Badkamer"}
+    app._next_sonos = 0
+    assert _wait(app, lambda: app.player is not app.local_player)
+    assert app.output_name() == "Badkamer"
+
+
+RSS = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>NOS</title>
+<item><title>Eerste &amp; bericht</title><description>&lt;p&gt;Met &lt;b&gt;opmaak&lt;/b&gt;&lt;/p&gt;</description></item>
+<item><title>Tweede bericht</title><description>Tekst</description></item></channel></rss>"""
+ATOM = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>VRT</title>
+<entry><title type="text">Atom-kop</title><summary>Kort</summary></entry></feed>"""
+
+
+def test_news_parse():
+    from radio_os import news as NE
+    assert NE.parse(RSS) == [{"title": "Eerste & bericht", "summary": "Met opmaak"},
+                             {"title": "Tweede bericht", "summary": "Tekst"}]
+    assert NE.parse(ATOM) == [{"title": "Atom-kop", "summary": "Kort"}]
+    assert NE.source_name("vrt") == "VRT NWS" and NE.source_name("off") == "Uit"
+
+
+def test_rain_text():
+    from radio_os import weather as WE
+    dry = [("14:00", 0.0)] * 9
+    assert WE.rain_text(dry) == "Droog de komende 2 uur"
+    assert WE.rain_text(dry[:3] + [("14:45", 0.4)] + dry[4:]) == "Regen vanaf 14:45"
+    assert WE.rain_text([("14:00", 0.5), ("14:15", 0.0)]) == "Regen, droog vanaf 14:15"
+    assert WE.rain_text([]) == ""
+
+
+def test_home_screen_and_news(monkeypatch):
+    from radio_os import news as NE
+    monkeypatch.setattr(NE, "fetch", lambda key: NE.parse(RSS))
+    for size in ((1024, 600), (600, 1024), (800, 480)):
+        app = make_app(size)
+        app.net = ("wifi", "Thuis")
+        tap(app, app.screen.nav[0].rect.center)               # Thuis
+        assert isinstance(app.screen, ui.HomeScreen)
+        assert _wait(app, lambda: app.news)
+        app.step()
+        rect, item = app.screen.news_rows[0]
+        tap(app, rect.center)                                  # kop openen
+        assert app.dialog and app.dialog.title == "Eerste & bericht"
+        app.dialog.buttons[0].action()
+        before = app.player.want_url
+        tap(app, app.screen.btn_play.rect.center)              # minispeler: afspelen/stoppen
+        assert app.player.want_url != before
+        tap(app, app.screen.btn_radio.rect.center)             # terug naar de radio
+        assert isinstance(app.screen, ui.MainScreen)
+    # nieuwsbron wisselen en uitzetten
+    settings = ui.SettingsScreen(app)
+    for _ in NE.ORDER[1:]:
+        settings.next_news()
+    assert app.lib.state["news"] == "off"
+    app.step()
+    assert app.news == []
+    settings.next_news()
+    assert app.lib.state["news"] == "nos"
+
+
+def test_idle_clock_and_start_screen():
+    app = make_app()
+    app.lib.state["idle_clock"] = 2
+    app.last_input = time.monotonic() - 121
+    app.step()
+    assert isinstance(app.screen, ui.ClockScreen)
+    app.step()
+    tap(app, (10, 10))                                         # tik: terug
+    assert isinstance(app.screen, ui.MainScreen)
+    app.lib.state["idle_clock"] = 0
+    app.last_input = time.monotonic() - 3600
+    app.step()
+    assert isinstance(app.screen, ui.MainScreen)
+    # startscherm 'Thuis' wordt onthouden
+    settings = ui.SettingsScreen(app)
+    settings.toggle_start()
+    assert app.lib.state["start"] == "home"
+    app2 = make_app()
+    assert isinstance(app2.screen, ui.HomeScreen)
+    settings.toggle_start()
+    assert not isinstance(make_app().screen, ui.HomeScreen)
+
+
+def test_settings_survive_restart():
+    """Alle instellingen moeten na een herstart terugkomen (niet alleen de oude sleutels)."""
+    app = make_app()
+    st = app.lib.state
+    st.update({"alarm": {"on": True, "hour": 6, "minute": 45, "days": "all", "volume": 30},
+               "weather": {"name": "Gent", "detail": "Vlaanderen, België", "lat": 51.05, "lon": 3.72},
+               "output": {"sonos": "RINCON_X", "name": "Keuken"}, "news": "vrt", "idle_clock": 15,
+               "scroll_invert": True})
+    app.lib.save_state()
+    again = S.Library().state
+    for key in ("alarm", "weather", "output", "news", "idle_clock", "scroll_invert"):
+        assert again[key] == st[key], key
+    again.update({"alarm": None, "weather": None, "output": None, "news": "nos", "idle_clock": 5,
+                  "scroll_invert": False})
+    lib = S.Library()
+    lib.state = again
+    lib.save_state()

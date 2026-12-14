@@ -1,8 +1,11 @@
 # Radio OS
 
 A custom operating system that turns a Windows PC, laptop or tablet into an
-**internet radio**, and nothing else. The device boots straight into the radio app.
+**internet radio with a home screen**, and nothing else. The device boots straight into the radio app.
 There is no desktop, no browser, no command line and no way to start anything else.
+
+Everything works without accounts or extra hardware. What you already have joins in by itself:
+**Sonos** speakers on the same network show up as places to play the radio.
 
 Radio OS runs on a heavily stripped-down Linux (Debian 13) and replaces Windows on the
 device. The USB stick is an **installer**: boot from it, tap Install once, and from then on
@@ -11,13 +14,17 @@ the radio runs from the internal disk, without the stick.
 > The radio's interface is in Dutch. Button names below are given in Dutch, with the English
 > meaning in parentheses.
 
-![Main screen](docs/main.png)
+| Radio | Home screen |
+|---|---|
+| ![Main screen](docs/main.png) | ![Home screen](docs/home.png) |
 
 | Search | Settings | Wi-Fi | Sound |
 |---|---|---|---|
 | ![Search](docs/search-results.png) | ![Settings](docs/settings.png) | ![Wi-Fi](docs/wifi.png) | ![Sound](docs/sound.png) |
 
-## What can the radio do?
+## What can it do?
+
+### Radio
 
 - **Listen**: tap a station. You get previous/next, play/stop and volume.
   The title of the song that is playing appears when the station sends it.
@@ -27,17 +34,35 @@ the radio runs from the internal disk, without the stick.
 - **Search stations** by name, or pick from *Popular in the Netherlands/Belgium*. Tap **+** to save a station.
 - **Manage stations**: change the order, delete stations or restore the default list.
 - **Sleep timer** of 15, 30, 60 or 90 minutes.
+- **Autoplay**: after power-on, the last station you picked starts playing right away.
+- **Reconnect**: if the stream or the Wi-Fi drops, the radio retries on its own.
+- **Screen off** for the night: the radio keeps playing. Tap the screen to turn it back on.
 - **Alarm clock**: wake up to a station of your choice, every day, on weekdays or at weekends.
   The volume rises slowly over a minute; snooze gives you 9 more minutes. The device must stay on
   (the screen can be off).
 - **Recently played**: a list of the songs you heard, with station and time. Tap one to play that station again.
 - **Brightness** of the screen, adjustable under Settings.
+- **Play on Sonos**: Sonos speakers and groups on your network are found automatically. Tap the speaker
+  button in the top bar (or **Instellingen → Geluid**) and pick a room. The Sonos fetches the stream itself;
+  station, play/stop, volume, sleep timer and alarm then control that speaker. No Sonos account is needed,
+  and the choice is remembered after a restart.
+
+### Home screen
+
+Tap **Thuis** (Home) for a large clock, the weather with a **rain radar for the next two hours**, the forecast
+for three days, **news headlines** and a mini player. Tap a headline to read its summary.
+Under Settings you can choose:
+
+- **Startscherm** (Start screen): the radio or the home screen.
+- **Nieuws** (News): NOS, NU.nl, VRT NWS, BBC News or off.
+- **Klokscherm bij niets doen** (Clock when idle): after 2, 5 or 15 minutes without a touch, a calm, dimmed
+  clock with the weather and the current song appears (dimmer at night). Tap to go back.
+
+### Device and settings
+
 - **Date and weather** in the top bar. Set your town under **Instellingen → Weer** (Settings → Weather);
   tap the weather for today and the next two days. Weather data comes from [Open-Meteo](https://open-meteo.com/)
   (free, no account). The Wi-Fi name is shown under Settings; the top bar only warns when there is no network.
-- **Screen off** for the night: the radio keeps playing. Tap the screen to turn it back on.
-- **Autoplay**: after power-on, the last station you picked starts playing right away.
-- **Reconnect**: if the stream or the Wi-Fi drops, the radio retries on its own.
 - **Wi-Fi setup** with an on-screen keyboard. A network cable works without any setup.
 - **Sound output**: under **Instellingen → Geluid** (Settings → Sound) pick the speakers,
   headphones, HDMI or a **Bluetooth speaker** (search, pair and connect from the same screen).
@@ -220,7 +245,7 @@ at the next boot, from the initramfs, before the system on the disk is in use.
 
 | Folder / file | What |
 |---|---|
-| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, power and installation (`system.py`) |
+| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), alarm (`alarm.py`) |
 | `live/` | Configuration for [live-build](https://live-team.pages.debian.net/live-manual/): package list, hook and system files |
 | `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot, copies the system when installing and downloads updates |
 | `live/includes.chroot/usr/lib/radio-os/radio-os-flash` | Runs in the initramfs at boot: writes a downloaded update over the system and puts the storage partition back |

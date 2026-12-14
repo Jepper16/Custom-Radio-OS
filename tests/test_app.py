@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import pygame  # noqa: E402
 
 from radio_os import player as P  # noqa: E402
+from radio_os import sonos as SONOS  # noqa: E402
 from radio_os import stations as S  # noqa: E402
 from radio_os import system as SYS  # noqa: E402
 from radio_os import ui  # noqa: E402
@@ -24,6 +25,7 @@ SYS.network_status = lambda: ("wifi", "Test")
 SYS.ip_address = lambda: "10.0.0.2"
 SYS.can_install = lambda: False
 S.lookup_favicon = lambda st: ""  # geen radio-browser.info in tests
+SONOS.find_groups = lambda timeout=2.0: []  # geen echte Sonos zoeken
 
 
 def make_app(size=(1024, 600)):
@@ -112,7 +114,7 @@ def test_tap_station_and_volume():
 def test_navigation_all_screens_render():
     for size in ((1280, 800), (600, 1024), (800, 480)):
         app = make_app(size)
-        tap(app, app.screen.nav[2].rect.center)  # Instellingen
+        tap(app, app.screen.nav[-1].rect.center)  # Instellingen
         assert isinstance(app.screen, ui.SettingsScreen)
         app.step()
         app.push(ui.ManageScreen(app))

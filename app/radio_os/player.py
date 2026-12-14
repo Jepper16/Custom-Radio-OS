@@ -136,7 +136,7 @@ class Player:
         self._events.put({"event": "_disconnected"})
 
     # --------------------------------------------------------------- publiek
-    def play(self, url):
+    def play(self, url, name=None):  # name: alleen gebruikt door de Sonos-speler
         self.want_url = url
         self.title = ""
         self.error = ""

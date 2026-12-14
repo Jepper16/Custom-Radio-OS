@@ -13,6 +13,8 @@ REFRESH_S = 30 * 60
 
 DAYS = ["ma", "di", "wo", "do", "vr", "za", "zo"]
 DAYS_LONG = ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"]
+MONTHS_LONG = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september",
+               "oktober", "november", "december"]
 MONTHS = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"]
 
 
@@ -67,6 +69,7 @@ def forecast(lat, lon):
         "latitude": lat, "longitude": lon, "timezone": "auto", "forecast_days": 3,
         "current": "temperature_2m,weather_code,is_day,wind_speed_10m",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        "minutely_15": "precipitation", "forecast_minutely_15": 9,
     })
     cur = data.get("current") or {}
     daily = data.get("daily") or {}
@@ -77,8 +80,28 @@ def forecast(lat, lon):
             return v[i] if i < len(v) and v[i] is not None else default
         days.append({"date": date, "code": val("weather_code", 3), "max": val("temperature_2m_max"),
                      "min": val("temperature_2m_min"), "rain": val("precipitation_probability_max")})
+    m15 = data.get("minutely_15") or {}
+    rain = [(t[11:16], float(p or 0)) for t, p in zip(m15.get("time") or [], m15.get("precipitation") or [])]
     return {"temp": cur.get("temperature_2m"), "code": cur.get("weather_code", 3),
-            "is_day": bool(cur.get("is_day", 1)), "wind": cur.get("wind_speed_10m"), "days": days}
+            "is_day": bool(cur.get("is_day", 1)), "wind": cur.get("wind_speed_10m"), "days": days,
+            "rain": rain[:9]}
+
+
+WET_MM = 0.1   # per kwartier; minder telt als droog
+
+
+def rain_text(rain):
+    """Korte zin over regen in de komende twee uur."""
+    if not rain:
+        return ""
+    wet = [p >= WET_MM for _, p in rain]
+    if not any(wet):
+        return "Droog de komende 2 uur"
+    if all(wet):
+        return "Regen de komende 2 uur"
+    if wet[0]:
+        return f"Regen, droog vanaf {rain[wet.index(False)][0]}"
+    return f"Regen vanaf {rain[wet.index(True)][0]}"
 
 
 def temp_text(t):
