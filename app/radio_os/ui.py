@@ -11,6 +11,7 @@ import time
 import pygame
 
 from . import alarm as A
+from . import touch as TOUCH
 from . import logos as L
 from . import news as NEWS
 from . import player as P
@@ -2383,8 +2384,12 @@ class App:
         self._next_net = 0
         self.clock = pygame.time.Clock()
         self.setup_canvas()
+        self.touch_input = None
         try:
-            log.info("invoer: %s", "; ".join(f"{d['kind']}: {d['name']}" for d in SYS.input_devices()) or "geen")
+            devices = SYS.input_devices()
+            log.info("invoer: %s", "; ".join(f"{d['kind']}: {d['name']}" for d in devices) or "geen")
+            if not os.environ.get("RADIO_NO_EVDEV"):
+                self.touch_input = TOUCH.TouchInput(devices)
         except Exception:
             log.exception("invoerapparaten opvragen mislukt")
         self.night_tick(force=True)
@@ -2853,13 +2858,13 @@ class App:
         SYS.poweroff()
 
     # ---------------------------------------------------------- invoer
-    def finger_event(self, ev):
-        """Aanraakscherm -> dezelfde afhandeling als de muis. Alleen de eerste vinger telt.
-        SDL geeft de plek als fractie (0..1) van het venster."""
+    def touch_event(self, kind, x, y, finger=0):
+        """Aanraking ('down'/'move'/'up', x en y als fractie van het scherm) -> dezelfde afhandeling
+        als de muis. Alleen de eerste vinger telt."""
         dw, dh = self.display.get_size()
-        pos = (min(dw - 1, max(0, int(ev.x * dw))), min(dh - 1, max(0, int(ev.y * dh))))
+        pos = (min(dw - 1, max(0, int(x * dw))), min(dh - 1, max(0, int(y * dh))))
         now = time.monotonic()
-        if ev.type == pygame.FINGERDOWN:
+        if kind == "down":
             if self.finger is not None:
                 if now - self.finger_at < 2.0:
                     return None  # tweede vinger tegelijk: negeren
@@ -2867,22 +2872,40 @@ class App:
                 log.info("aanraking zonder loslaten vergeten (vinger %s)", self.finger)
                 self.press_pos = self.down_pos = None
                 self.dragging = False
-            self.finger, self.finger_at, self.finger_pos = ev.finger_id, now, pos
+            self.finger, self.finger_at, self.finger_pos = finger, now, pos
             self.touch_count += 1
             if self.touch_count == 1:
                 log.info("eerste aanraking ontvangen op %s", pos)
             return pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos, finger=True)
-        if ev.finger_id != self.finger:
+        if finger != self.finger:
             return None
-        if ev.type == pygame.FINGERUP:
+        if kind == "up":
             self.finger = None
             if not self.touch_released:
-                log.info("eerste aanraking losgelaten op %s", pos)
+                log.info("eerste aanraking losgelaten op %s", self.finger_pos)
             self.touch_released += 1
             # waar de vinger het laatst was (sommige systemen geven bij loslaten geen goede plek)
             return pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=self.finger_pos, finger=True)
         self.finger_at, self.finger_pos = now, pos
         return pygame.event.Event(pygame.MOUSEMOTION, pos=pos, rel=(0, 0), buttons=(1, 0, 0), finger=True)
+
+    def finger_event(self, ev):
+        """Aanraking via SDL (alleen gebruikt als het aanraakscherm niet rechtstreeks te lezen is)."""
+        kind = {pygame.FINGERDOWN: "down", pygame.FINGERUP: "up"}.get(ev.type, "move")
+        return self.touch_event(kind, ev.x, ev.y, ("sdl", ev.finger_id))
+
+    def poll_touch(self):
+        """Aanrakingen die rechtstreeks van het aanraakscherm gelezen zijn (zie touch.py)."""
+        if not self.touch_input:
+            return
+        while True:
+            try:
+                kind, x, y = self.touch_input.events.get_nowait()
+            except queue.Empty:
+                break
+            ev = self.touch_event(kind, x, y, "evdev")
+            if ev is not None:
+                self.handle(ev)
 
     def handle(self, ev):
         if self._input_log < 30 and ev.type in (pygame.FINGERDOWN, pygame.FINGERUP, pygame.MOUSEBUTTONDOWN,
@@ -2891,6 +2914,8 @@ class App:
             self._input_log += 1
             log.info("invoer: %s", ev)
         if ev.type in (pygame.FINGERDOWN, pygame.FINGERUP, pygame.FINGERMOTION):
+            if self.touch_input and self.touch_input.active:
+                return  # het aanraakscherm wordt al rechtstreeks gelezen
             ev = self.finger_event(ev)
             if ev is None:
                 return
@@ -3000,6 +3025,7 @@ class App:
     def step(self):
         for ev in pygame.event.get():
             self.handle(ev)
+        self.poll_touch()
         while True:
             try:
                 done, res, err, busy = self._bg_results.get_nowait()

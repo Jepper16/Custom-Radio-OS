@@ -256,7 +256,7 @@ at the next boot, from the initramfs, before the system on the disk is in use.
 
 | Folder / file | What |
 |---|---|
-| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), alarm (`alarm.py`) |
+| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), alarm (`alarm.py`) |
 | `live/` | Configuration for [live-build](https://live-team.pages.debian.net/live-manual/): package list, hook and system files |
 | `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot, copies the system when installing and downloads updates |
 | `live/includes.chroot/usr/lib/radio-os/radio-os-flash` | Runs in the initramfs at boot: writes a downloaded update over the system and puts the storage partition back |

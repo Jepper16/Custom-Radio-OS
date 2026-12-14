@@ -487,7 +487,8 @@ def input_devices(path=INPUT_DEVICES):
         if not kind and "kbd" in handlers and len(keys) >= 30:
             kind = "toetsenbord"
         if kind:
-            found.append({"name": name, "kind": kind})
+            event = next((h for h in handlers if h.startswith("event")), None)
+            found.append({"name": name, "kind": kind, "event": event})
     return found
 
 

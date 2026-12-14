@@ -861,3 +861,80 @@ def test_home_favorites():
     assert app.player.want_url is None
     for rect, _ in home.fav_tiles:
         assert not rect.colliderect(home.mini) and not rect.colliderect(home.news_rect)
+
+
+def test_touch_tracker_multitouch():
+    from radio_os import touch as T
+    tr = T.Tracker({T.ABS_MT_POSITION_X: (0, 32767), T.ABS_MT_POSITION_Y: (0, 32767)})
+    out = []
+
+    def feed(*evs):
+        for e in evs:
+            r = tr.feed(*e)
+            if r:
+                out.append(r)
+    syn = (T.EV_SYN, T.SYN_REPORT, 0)
+    # zoals QEMU's virtuele aanraakscherm: slot, tracking-id, plek, BTN_TOUCH, SYN
+    feed((T.EV_ABS, T.ABS_MT_SLOT, 0), (T.EV_ABS, T.ABS_MT_TRACKING_ID, 1),
+         (T.EV_ABS, T.ABS_MT_POSITION_X, 32767), (T.EV_ABS, T.ABS_MT_POSITION_Y, 0),
+         (T.EV_KEY, T.BTN_TOUCH, 1), syn)
+    feed((T.EV_ABS, T.ABS_MT_POSITION_Y, 16383), syn)
+    feed((T.EV_ABS, T.ABS_MT_TRACKING_ID, -1), (T.EV_KEY, T.BTN_TOUCH, 0), syn)
+    assert [o[0] for o in out] == ["down", "move", "up"]
+    assert out[0][1:] == (1.0, 0.0) and abs(out[2][2] - 0.5) < 0.01
+    # een nieuwe tik op dezelfde plek: de kernel stuurt de plek dan niet opnieuw
+    out.clear()
+    feed((T.EV_ABS, T.ABS_MT_TRACKING_ID, 2), syn, (T.EV_ABS, T.ABS_MT_TRACKING_ID, -1), syn)
+    assert [o[0] for o in out] == ["down", "up"]
+
+
+def test_touch_tracker_single_touch_and_calibration():
+    from radio_os import touch as T
+    # assen omgedraaid volgens een kalibratiematrix (zoals libinput die toepast)
+    tr = T.Tracker({T.ABS_X: (0, 1000), T.ABS_Y: (0, 500)}, matrix=[-1, 0, 1, 0, 1, 0])
+    evs = [(T.EV_ABS, T.ABS_X, 250), (T.EV_ABS, T.ABS_Y, 100), (T.EV_KEY, T.BTN_TOUCH, 1),
+           (T.EV_SYN, T.SYN_REPORT, 0), (T.EV_KEY, T.BTN_TOUCH, 0), (T.EV_SYN, T.SYN_REPORT, 0)]
+    out = [r for r in (tr.feed(*e) for e in evs) if r]
+    assert out[0] == ("down", 0.75, 0.2) and out[1][0] == "up"
+
+
+def test_touch_reader_from_device(tmp_path, monkeypatch):
+    """Een echt (nep)apparaatbestand wordt gelezen en levert aanrakingen."""
+    from radio_os import touch as T
+    dev = tmp_path / "event9"
+    ev = T.EVENT.pack
+    dev.write_bytes(b"".join([ev(0, 0, T.EV_ABS, T.ABS_MT_TRACKING_ID, 5), ev(0, 0, T.EV_ABS, T.ABS_MT_POSITION_X, 50),
+                              ev(0, 0, T.EV_ABS, T.ABS_MT_POSITION_Y, 50), ev(0, 0, T.EV_SYN, 0, 0),
+                              ev(0, 0, T.EV_ABS, T.ABS_MT_TRACKING_ID, -1), ev(0, 0, T.EV_SYN, 0, 0)]))
+
+    def fake_ioctl(fd, req, buf):
+        axis = (req & 0xFF) - 0x40
+        if axis in (T.ABS_MT_POSITION_X, T.ABS_MT_POSITION_Y):
+            return T.ABSINFO.pack(0, 0, 100, 0, 0, 0)
+        raise OSError("geen as")
+    monkeypatch.setattr(T.fcntl, "ioctl", fake_ioctl)
+    ti = T.TouchInput([{"name": "Nep", "kind": "touchscreen", "event": "event9"},
+                       {"name": "Muis", "kind": "muis", "event": "event1"}], dev_dir=str(tmp_path))
+    assert ti.active == ["Nep"]
+    got = [ti.events.get(timeout=2), ti.events.get(timeout=2)]
+    assert got == [("down", 0.5, 0.5), ("up", 0.5, 0.5)]
+
+
+def test_app_uses_direct_touch():
+    import queue as Q
+    app = make_app()
+
+    class Fake:
+        active = ["Nep"]
+        events = Q.Queue()
+    app.touch_input = Fake()
+    dw, dh = app.display.get_size()
+    b = app.screen.nav[-1].rect                        # Instellingen
+    x, y = b.centerx / dw, b.centery / dh
+    # SDL meldt dezelfde aanraking ook (zonder loslaten): die wordt genegeerd
+    pygame.event.post(pygame.event.Event(pygame.FINGERDOWN, finger_id=0, touch_id=1, x=x, y=y, dx=0, dy=0))
+    Fake.events.put(("down", x, y))
+    Fake.events.put(("up", x, y))
+    app.step()
+    assert isinstance(app.screen, ui.SettingsScreen) and app.touch_released == 1
+    app.touch_input = None
