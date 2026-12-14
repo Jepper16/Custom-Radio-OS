@@ -737,6 +737,8 @@ class SettingsScreen(MenuScreen):
             {"label": "Wifi", "sub": net, "action": lambda: app.push(WifiScreen(app))},
             {"label": "Zenders beheren", "sub": f"{len(app.lib.stations)} zenders · volgorde en verwijderen",
              "action": lambda: app.push(ManageScreen(app))},
+            {"label": "Scherm uit", "sub": "De radio speelt door · tik op het scherm om het weer aan te zetten",
+             "action": app.screen_off},
             {"label": "Scherm draaien", "sub": f"Nu {rot}°", "action": app.rotate},
             {"label": "Automatisch afspelen bij aanzetten",
              "sub": "Aan" if app.lib.state.get("autoplay", True) else "Uit", "action": self.toggle_autoplay},
@@ -1157,6 +1159,8 @@ class App:
         self.toast_msg = None
         self.sleep_until = None
         self.sleep_index = 0
+        self.dark = False
+        self._brightness = None
         self.net, self.ip = (None, None), None
         self.press_pos = None
         self.down_pos = None
@@ -1308,6 +1312,21 @@ class App:
             self.sleep_until = None
             self.toast("Slaaptimer uit")
 
+    def screen_off(self):
+        self.pop()  # terug naar het hoofdscherm voor als het scherm weer aangaat
+        self.dark = True
+
+        def off():
+            self._brightness = SYS.get_brightness()
+            SYS.set_brightness(0)
+        self.run_bg(off)
+
+    def screen_on(self):
+        self.dark = False
+        level = self._brightness
+        if level:
+            self.run_bg(lambda: SYS.set_brightness(level))
+
     def shutdown_power(self):
         self.player.stop()
         self.lib.save_state()
@@ -1317,7 +1336,14 @@ class App:
     def handle(self, ev):
         if ev.type == pygame.QUIT:
             self.running = False
-        elif ev.type == pygame.VIDEORESIZE or ev.type == getattr(pygame, "WINDOWSIZECHANGED", -1):
+            return
+        if self.dark:
+            # scherm uit: de eerste tik of toets zet het alleen weer aan
+            if ev.type in (pygame.MOUSEBUTTONUP, pygame.KEYDOWN):
+                self.screen_on()
+            if ev.type not in (pygame.VIDEORESIZE, getattr(pygame, "WINDOWSIZECHANGED", -1)):
+                return
+        if ev.type == pygame.VIDEORESIZE or ev.type == getattr(pygame, "WINDOWSIZECHANGED", -1):
             self.display = pygame.display.get_surface()
             self.setup_canvas()
         elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
@@ -1419,6 +1445,10 @@ class App:
 
     def draw(self):
         c = self.canvas
+        if self.dark:
+            c.fill((0, 0, 0))
+            self.present()
+            return
         c.fill(BG)
         self.screen.draw(c)
         if self.toast_msg:

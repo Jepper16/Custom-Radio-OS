@@ -119,6 +119,24 @@ def test_keyboard_types():
     assert scr.value == "1aB"
 
 
+def test_screen_off_and_wake():
+    app = make_app()
+    calls = []
+    SYS.get_brightness = lambda: 80
+    SYS.set_brightness = lambda v: calls.append(v)
+    app.push(ui.SettingsScreen(app))
+    app.screen_off()
+    assert app.dark and isinstance(app.screen, ui.MainScreen)
+    for _ in range(5):
+        app.step()
+    vol = app.player.volume
+    tap(app, app.screen.btn_vup.rect.center)  # eerste tik zet alleen het scherm aan
+    assert not app.dark and app.player.volume == vol
+    for _ in range(5):
+        app.step()
+    assert calls[0] == 0 and calls[-1] == 80
+
+
 def test_manage_reorder_and_persist():
     app = make_app()
     first = app.lib.stations[0]["name"]

@@ -46,6 +46,11 @@ jobs:
             out/radio-os-amd64.iso
             out/radio-os-amd64.iso.sha256
           compression-level: 0
+      - name: Foutmelding tonen
+        if: failure()
+        run: |
+          msg=$(tail -n 60 out/build.log 2>/dev/null | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Laatste regels van build.log::${msg}"
       - name: Bouwlog bewaren
         if: always()
         uses: actions/upload-artifact@v4
@@ -87,7 +92,13 @@ jobs:
       - name: Opslagpartitie aangemaakt?
         run: grep -q 'type=83' boot.txt
       - name: Radio-app op het scherm?
-        run: python3 tools/check-screenshot.py screen-${{ matrix.firmware }}.ppm
+        run: |
+          if ! python3 tools/check-screenshot.py screen-${{ matrix.firmware }}.ppm > check.txt; then
+            msg=$(sed -e 's/%/%25/g' check.txt | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Schermafdruk (${{ matrix.firmware }})::${msg}"
+            exit 1
+          fi
+          cat check.txt
       - name: Schermafdruk bewaren
         if: always()
         run: python3 -c "from PIL import Image; Image.open('screen-${{ matrix.firmware }}.ppm').save('screen-${{ matrix.firmware }}.png')" || true

@@ -124,6 +124,40 @@ def wifi_forget(ssid):
     _run(["nmcli", "connection", "delete", "id", ssid], timeout=10)
 
 
+# --------------------------------------------------------------- beeldscherm
+def _backlight():
+    base = "/sys/class/backlight"
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return None
+    # voorkeur voor de 'echte' paneelregeling boven firmware/platform-varianten
+    names.sort(key=lambda n: (not n.startswith(("intel", "amdgpu", "radeon", "nvidia")), n))
+    return os.path.join(base, names[0]) if names else None
+
+
+def get_brightness():
+    bl = _backlight()
+    if not bl:
+        return None
+    try:
+        with open(os.path.join(bl, "brightness")) as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return None
+
+
+def set_brightness(value):
+    """Zet de achtergrondverlichting via systemd-logind (mag de ingelogde gebruiker zelf)."""
+    bl = _backlight()
+    if not bl or value is None:
+        return False
+    code, _, _ = _run(["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                       "org.freedesktop.login1.Session", "SetBrightness", "ssu", "backlight",
+                       os.path.basename(bl), str(int(value))], timeout=5)
+    return code == 0
+
+
 # ----------------------------------------------------------------- aan / uit
 def poweroff():
     _run(["systemctl", "poweroff"], timeout=10)
