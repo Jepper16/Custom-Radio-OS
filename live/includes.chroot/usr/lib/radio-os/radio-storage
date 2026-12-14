@@ -85,6 +85,29 @@ def boot_disk():
     return "/dev/" + disk if disk else None
 
 
+def _truthy(v):
+    return str(v) in ("1", "True", "true")
+
+
+def installer_mode(disk):
+    """Gestart vanaf een USB-stick op een computer met een interne schijf?
+    Dan is de stick alleen een installatiestick: geen opslag op de stick aanmaken."""
+    devs = json.loads(run(["lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,TRAN,RM,RO"]))["blockdevices"]
+    name = os.path.basename(disk)
+    boot = next((d for d in devs if d.get("name") == name), None)
+    if not boot or not (boot.get("tran") == "usb" or _truthy(boot.get("rm"))):
+        return False
+    for d in devs:
+        n = d.get("name", "")
+        if d.get("type") != "disk" or n == name or n.startswith(("loop", "zram", "sr", "ram")):
+            continue
+        if d.get("tran") == "usb" or _truthy(d.get("rm")) or _truthy(d.get("ro")):
+            continue
+        if int(d.get("size") or 0) >= 2 * 1024 ** 3:
+            return True
+    return False
+
+
 def partitions(disk):
     out = run(["lsblk", "-J", "-o", "NAME,TYPE,LABEL,MOUNTPOINT", disk])
     devs = json.loads(out)["blockdevices"]
@@ -187,6 +210,9 @@ def _firstboot():
         say("geen USB-stick met Radio OS in DD-modus gevonden (bijv. cd-rom of Rufus ISO-modus)")
         return 0
     if has_persistence(disk):
+        return 0
+    if installer_mode(disk):
+        say("installatiestick: geen opslag op de stick, het installatiescherm wordt getoond")
         return 0
     if free_tail_bytes(disk) < MIN_FREE:
         say("te weinig vrije ruimte voor opslag van instellingen")

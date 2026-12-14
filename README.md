@@ -5,8 +5,8 @@ Een eigen besturingssysteem dat van een Windows-pc, laptop of tablet een
 Er is geen bureaublad, geen browser, geen opdrachtregel en geen manier om iets anders te starten.
 
 Radio OS draait op een sterk uitgeklede Linux (Debian 13) en vervangt Windows op het
-apparaat. Je kunt het ook eerst vanaf een USB-stick proberen zonder iets aan de interne schijf
-te veranderen.
+apparaat. De USB-stick is een **installatiestick**: je start ervan op, tikt één keer op
+Installeren en daarna draait de radio vanaf de interne schijf, zonder stick.
 
 ![Hoofdscherm](docs/main.png)
 
@@ -85,21 +85,27 @@ Lukt het niet? Kies dan in Windows **Instellingen → Systeem → Herstel → Ge
 Secure Boot hoeft normaal niet uit, want Radio OS gebruikt de ondertekende Debian-bootloader.
 Start het toch niet op, zet Secure Boot dan uit in het BIOS/UEFI.
 
-### 4. Eerste start
+### 4. Installeren
 
-- De eerste keer maakt Radio OS in de vrije ruimte op de stick een kleine opslagpartitie voor
-  instellingen. Daarna **herstart het één keer vanzelf**.
-- Kies daarna **Instellingen → Wifi**, tik op je netwerk en typ het wachtwoord.
+Start je vanaf de stick op een computer met een interne schijf, dan verschijnt meteen
+**Radio OS installeren**:
 
-### 5. (Optioneel) Vast installeren
+1. Tik op **Installeren op …** (de interne schijf) en bevestig met **Wissen en installeren**.
+2. Wacht tot **Installatie voltooid** verschijnt (een paar minuten).
+3. Haal de USB-stick eruit. De computer herstart dan vanzelf, nu als radio vanaf de interne schijf.
+   Start hij toch weer van de stick? Kies dan in het opstartmenu (F12 bij Dell) de interne schijf.
 
-Wil je het apparaat voorgoed als radio gebruiken zonder stick? Start dan vanaf de USB-stick en kies
-**Instellingen → Installeren op deze computer**. Kies daar de interne schijf.
+> ⚠️ **Alles op die schijf wordt gewist, ook Windows en BitLocker.** Maak eerst een back-up van wat je wilt houden.
 
-> ⚠️ **Alles op die schijf wordt gewist, ook Windows.** Maak eerst een back-up van wat je wilt houden.
+Wil je eerst alleen proberen? Tik dan op **Niet installeren**. De radio draait dan vanaf de stick
+en er verandert niets aan de interne schijf.
 
-Je zenders en wifi-netwerken gaan mee naar de interne schijf. Als het klaar is, zet je het
-apparaat uit, haal je de stick eruit en zet je het weer aan.
+### 5. Eerste start na installatie
+
+- Kies **Instellingen → Wifi**, tik op je netwerk en typ het wachtwoord.
+- Wifi-netwerken en zenders worden opgeslagen in een aparte opslagpartitie op de schijf.
+- Start je de stick op een apparaat zonder interne schijf, dan maakt Radio OS die opslag op de
+  stick zelf en herstart het één keer vanzelf.
 
 ## Zelf bouwen
 

@@ -956,31 +956,45 @@ class TextInputScreen(Screen):
 
 
 class InstallScreen(MenuScreen):
-    title = "Installeren op deze computer"
+    title = "Radio OS installeren"
 
-    def __init__(self, app):
+    def __init__(self, app, first_run=False, targets=None):
         super().__init__(app)
+        self.first_run = first_run
         self.phase = "choose"   # choose / running / done / error
         self.targets = []
+        self.boot_name = None
+        self._next_check = 0
         self.progress = 0.0
         self.detail = "Schijven zoeken…"
         self.proc = None
         self.lines = queue.Queue()
         self.done_btn = None
-        app.run_bg(SYS.install_targets, self.got_targets)
+        app.run_bg(SYS.boot_disk, lambda res, err: setattr(self, "boot_name", res))
+        if targets is not None:
+            self.got_targets(targets, None)
+        else:
+            app.run_bg(SYS.install_targets, self.got_targets)
 
     def got_targets(self, res, err):
         self.targets = res or []
-        self.detail = ("Kies de schijf waarop Radio OS geïnstalleerd wordt. ALLES op die schijf wordt gewist "
-                       "(ook Windows)." if self.targets else "Geen geschikte interne schijf gevonden.")
+        if self.targets:
+            self.detail = ("Tik op de schijf waarop Radio OS moet komen. LET OP: alles op die schijf wordt "
+                           "gewist, ook Windows en al je bestanden.")
+        else:
+            self.detail = "Geen geschikte interne schijf gevonden."
 
     def rows(self):
         if self.phase != "choose":
             return []
         rows = [{"label": self.detail, "info": True}]
         for t in self.targets:
-            rows.append({"label": t["model"], "sub": f"{t['dev']} · {SYS.human_size(t['size'])}"
-                         + (f" · {t['tran'].upper()}" if t["tran"] else ""), "target": t})
+            rows.append({"label": f"Installeren op {t['model']}",
+                         "sub": f"{t['dev']} · {SYS.human_size(t['size'])}"
+                         + (f" · {t['tran'].upper()}" if t["tran"] else ""), "target": t, "style": "accent"})
+        if self.first_run:
+            rows.append({"label": "Niet installeren", "sub": "Alleen proberen vanaf de USB-stick",
+                         "action": self.app.pop})
         return rows
 
     def draw_row(self, surf, rect, row, i):
@@ -994,6 +1008,9 @@ class InstallScreen(MenuScreen):
         super().draw_row(surf, rect, row, i)
 
     def tap_row(self, i, row, pos, rect):
+        if row.get("action"):
+            row["action"]()
+            return
         t = row.get("target")
         if t:
             self.app.confirm("Weet je het zeker?",
@@ -1020,6 +1037,12 @@ class InstallScreen(MenuScreen):
 
     def tick(self):
         super().tick()
+        # klaar en de stick is eruit gehaald: vanzelf herstarten van de interne schijf
+        if self.phase == "done" and self.boot_name and time.monotonic() >= self._next_check:
+            self._next_check = time.monotonic() + 1
+            if not SYS.boot_disk_present(self.boot_name):
+                self.phase = "rebooting"
+                self.app.run_bg(SYS.reboot)
         while True:
             try:
                 line = self.lines.get_nowait()
@@ -1074,11 +1097,13 @@ class InstallScreen(MenuScreen):
         elif self.phase == "done":
             blit_text(surf, app.fonts, "Installatie voltooid", app.fs_large, GOOD, (cx, cy - app.u * 10),
                       "center", bold=True)
-            blit_text(surf, app.fonts, "Zet de computer uit, haal de USB-stick eruit en zet hem weer aan.",
+            blit_text(surf, app.fonts, "Haal de USB-stick eruit. De computer herstart dan vanzelf als radio.",
                       app.fs_small, TEXT, (cx, cy - app.u * 3), "center", max_w=app.w - app.u * 4)
-            self.done_btn = Button((cx - app.u * 15, cy + app.u * 3, app.u * 30, app.bar_h), "Uitzetten",
-                                   app.shutdown_power, style="accent")
+            self.done_btn = Button((cx - app.u * 20, cy + app.u * 3, app.u * 40, app.bar_h), "Nu herstarten",
+                                   lambda: app.run_bg(SYS.reboot), style="accent")
             self.done_btn.draw(surf, app, app.pressed(self.done_btn.rect))
+        elif self.phase == "rebooting":
+            blit_text(surf, app.fonts, "Herstarten…", app.fs_large, TEXT, (cx, cy), "center", bold=True)
         else:
             blit_text(surf, app.fonts, "Installatie mislukt", app.fs_large, BAD, (cx, cy - app.u * 6),
                       "center", bold=True)
@@ -1171,9 +1196,22 @@ class App:
         self._next_net = 0
         self.clock = pygame.time.Clock()
         self.setup_canvas()
-        if self.lib.state.get("autoplay", True) and self.lib.state.get("last_url"):
+        targets = self.installer_targets()
+        if targets:
+            # opgestart vanaf de USB-stick op een computer met een interne schijf: eerst installeren
+            self.push(InstallScreen(self, first_run=True, targets=targets))
+        elif self.lib.state.get("autoplay", True) and self.lib.state.get("last_url"):
             self.play_station({"name": self.lib.state.get("last_name") or "Radio",
                                "url": self.lib.state["last_url"]}, save=False)
+
+    def installer_targets(self):
+        if os.environ.get("RADIO_NO_INSTALLER"):
+            return []
+        try:
+            return SYS.install_targets() if SYS.can_install() else []
+        except Exception:
+            log.exception("installatiecontrole mislukt")
+            return []
 
     # ---------------------------------------------------------- weergave
     def setup_canvas(self):

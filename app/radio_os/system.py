@@ -244,6 +244,8 @@ def install_targets():
             continue
         if name.startswith(("loop", "zram", "sr", "ram")) or str(dev.get("ro")) in ("1", "True", "true"):
             continue
+        if dev.get("tran") == "usb" or str(dev.get("rm")) in ("1", "True", "true"):
+            continue  # nooit andere USB-sticks of losse schijven wissen
         size = int(dev.get("size") or 0)
         if size < 2 * 1024 ** 3:
             continue
@@ -256,9 +258,25 @@ def install_targets():
     return targets
 
 
+def booted_from_usb():
+    """True als Radio OS van een USB-stick (of andere verwisselbare schijf) draait."""
+    name = boot_disk()
+    if not name:
+        return False
+    for d in _lsblk():
+        if d.get("name") == name:
+            return d.get("tran") == "usb" or str(d.get("rm")) in ("1", "True", "true")
+    return False
+
+
 def can_install():
+    """Installeren kan alleen vanaf de USB-stick."""
     return (os.path.exists(INSTALL_HELPER) and shutil.which("pkexec") is not None
-            and boot_disk() is not None)
+            and booted_from_usb())
+
+
+def boot_disk_present(name):
+    return bool(name) and os.path.exists(f"/sys/block/{name}")
 
 
 def start_install(dev):

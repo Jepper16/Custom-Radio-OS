@@ -168,6 +168,42 @@ def test_manage_reorder_and_persist():
     assert Library().stations[1]["name"] == first
 
 
+def test_installer_shown_at_boot_from_usb():
+    target = {"dev": "/dev/sda", "size": 128 * 1024 ** 3, "model": "Interne SSD", "tran": "sata"}
+    calls = []
+    saved = (SYS.can_install, SYS.install_targets, SYS.boot_disk, SYS.boot_disk_present, SYS.reboot)
+    SYS.can_install = lambda: True
+    SYS.install_targets = lambda: [target]
+    SYS.boot_disk = lambda: "sdb"
+    SYS.boot_disk_present = lambda name: False
+    SYS.reboot = lambda: calls.append("reboot")
+    try:
+        app = make_app()
+        scr = app.screen
+        assert isinstance(scr, ui.InstallScreen) and scr.first_run
+        rows = scr.rows()
+        assert rows[0].get("info") and rows[1]["target"] is target and rows[-1]["label"] == "Niet installeren"
+        for _ in range(5):
+            app.step()
+        # de stick is eruit gehaald na een geslaagde installatie: vanzelf herstarten
+        scr.phase = "done"
+        for _ in range(5):
+            app.step()
+        assert scr.phase == "rebooting"
+        for _ in range(20):
+            app.step()
+            if calls:
+                break
+        assert calls == ["reboot"]
+        # "Niet installeren" gaat gewoon naar de radio
+        app2 = make_app()
+        app2.screen.rows()[-1]["action"]()
+        assert isinstance(app2.screen, ui.MainScreen)
+    finally:
+        SYS.can_install, SYS.install_targets, SYS.boot_disk, SYS.boot_disk_present, SYS.reboot = saved
+    assert not isinstance(make_app().screen, ui.InstallScreen)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
