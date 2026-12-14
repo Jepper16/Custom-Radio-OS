@@ -27,6 +27,10 @@ cd "$BUILD"
 
 BOOT_OPTS="boot=live persistence quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3"
 BOOT_OPTS="$BOOT_OPTS vt.global_cursor_default=0 consoleblank=0 hostname=radio"
+# Sommige USB-sticks reageren niet meer zodra Linux de USB-controller overneemt
+# ('device descriptor read/64, error -110'); de oude herkenningsmethode en geen
+# USB-energiebesparing lossen dat op veel laptops op.
+BOOT_OPTS="$BOOT_OPTS usbcore.old_scheme_first=1 usbcore.autosuspend=-1"
 
 lb config \
     --mode debian \
