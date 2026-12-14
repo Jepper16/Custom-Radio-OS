@@ -53,7 +53,9 @@ Bij elke push bouwt GitHub Actions automatisch `radio-os-amd64.iso`
 ([workflow](.github/workflows/build.yml)):
 
 - **Actions** → laatste run → artefact **radio-os-iso**, of
-- push een tag zoals `v1.0`. Dan komt de ISO bij **Releases** te staan.
+- download hem bij **Releases**. Een nieuwe release maak je door het versienummer in
+  [`VERSION`](VERSION) te verhogen en naar `main` te pushen. De workflow bouwt dan de ISO,
+  test hem en publiceert de release.
 
 Zelf bouwen kan ook, zie [Zelf bouwen](#zelf-bouwen).
 
