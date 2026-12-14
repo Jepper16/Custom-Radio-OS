@@ -26,14 +26,16 @@ mkdir -p "$BUILD" "$OUT"
 cd "$BUILD"
 
 BOOT_OPTS="boot=live persistence quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3"
-BOOT_OPTS="$BOOT_OPTS vt.global_cursor_default=0 consoleblank=0 hostname=radio"
+BOOT_OPTS="$BOOT_OPTS vt.global_cursor_default=0 consoleblank=0 hostname=radio splash"
 # Sommige USB-sticks reageren niet meer zodra Linux de USB-controller overneemt
 # ('device descriptor read/64, error -110'); de oude herkenningsmethode en geen
 # USB-energiebesparing lossen dat op veel laptops op.
 BOOT_OPTS="$BOOT_OPTS usbcore.old_scheme_first=1 usbcore.autosuspend=-1"
 # Het hele systeem bij het opstarten naar het werkgeheugen kopiëren: daarna wordt
 # er niet meer van de stick gelezen (sneller, en geen vastlopers bij haperende USB).
-# live-boot slaat dit zelf over als er te weinig geheugen is.
+# live-boot slaat dit zelf over als er te weinig geheugen is. Bij installeren en bijwerken
+# haalt radio-storage 'toram' weg (zelfde lengte), want van een interne schijf is het niet nodig.
+# Let op: radio-storage zoekt naar precies "usbcore.autosuspend=-1 toram".
 BOOT_OPTS="$BOOT_OPTS toram"
 
 lb config \
@@ -76,6 +78,7 @@ mkdir -p "$INC"
 cp -a "$ROOT"/live/includes.chroot/. "$INC"/
 mkdir -p "$INC/usr/lib/radio-os/app"
 cp -a "$ROOT"/app/radio.py "$ROOT"/app/radio_os "$INC/usr/lib/radio-os/app/"
+cp "$ROOT"/VERSION "$INC/usr/lib/radio-os/app/radio_os/VERSION"
 find "$INC/usr/lib/radio-os/app" -name '__pycache__' -prune -exec rm -rf {} +
 
 # Opstartmenu verbergen: direct doorstarten naar de radio.

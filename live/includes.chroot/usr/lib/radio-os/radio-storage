@@ -8,8 +8,14 @@
                               (alles op DEV wordt gewist) en maakt daar ook een
                               persistence-partitie. Voortgang op stdout:
                               'STEP …', 'PROGRESS nn.n', 'ERROR …', 'DONE'.
+  radio-storage update [TAG]  Downloadt de nieuwste (of de genoemde) release van
+                              GitHub naar de opslagpartitie. Bij de volgende start
+                              schrijft het initramfs-script radio-os-flash hem over
+                              het oude systeem; instellingen blijven bewaard.
 """
 
+import glob
+import hashlib
 import json
 import os
 import re
@@ -21,8 +27,18 @@ import time
 
 LIVE_MEDIUM = "/run/live/medium"
 LABEL = "persistence"
-PERSISTENCE_CONF = "/home union\n/etc/NetworkManager/system-connections union\n"
+PERSISTENCE_LINES = ["/home union", "/etc/NetworkManager/system-connections union", "/var/lib/bluetooth union"]
+PERSISTENCE_CONF = "".join(line + "\n" for line in PERSISTENCE_LINES)
 MIN_FREE = 256 * 1024 * 1024
+# Op een interne schijf begint de opslagpartitie op 4 GiB: zo past een grotere
+# nieuwe versie later bij het bijwerken, zonder de opslag te raken.
+RESERVE = 4 * 1024 ** 3
+# Vanaf de interne schijf hoeft het systeem niet eerst naar het geheugen (sneller opstarten).
+TORAM_FROM = b"usbcore.autosuspend=-1 toram"
+TORAM_TO = b"usbcore.autosuspend=-1      "
+REPO = "Jepper16/Custom-Radio-OS"
+UPDATE_DIR = "radio-os-update"
+TAG_RE = re.compile(r"^v\d+(\.\d+){0,3}$")
 DISK_RE = re.compile(r"^/dev/(sd[a-z]+|vd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+)$")
 
 
@@ -134,13 +150,15 @@ def free_tail_bytes(disk):
     return total - end * sector
 
 
-def add_persistence_partition(disk):
-    """Voegt een ext4-partitie met label 'persistence' toe in de vrije ruimte."""
+def add_persistence_partition(disk, start_sector=None):
+    """Voegt een ext4-partitie met label 'persistence' toe in de vrije ruimte
+    (of vanaf start_sector, in sectoren van 512 bytes)."""
     label = run(["blkid", "-p", "-o", "value", "-s", "PTTYPE", disk], check=False).strip()
     if label == "gpt":
         run(["sfdisk", "--relocate", "gpt-bak-std", disk], check=False)
     before = {p["name"] for p in partitions(disk)}
-    run(["sfdisk", "--append", "--no-reread", "--force", disk], input=",,L\n")
+    spec = f"start={start_sector}, type=L\n" if start_sector else ",,L\n"
+    run(["sfdisk", "--append", "--no-reread", "--force", disk], input=spec)
     # de opstartpartitie kan in gebruik zijn: alleen de nieuwe partitie aanmelden
     run(["partx", "-a", disk], check=False)
     run(["partx", "-u", disk], check=False)
@@ -194,6 +212,61 @@ def fill_persistence(part, copy_current=False):
         os.rmdir(mnt)
 
 
+def persistence_mounts():
+    """Mappen waar live-boot opslagpartities gekoppeld heeft."""
+    return [d for d in sorted(glob.glob("/run/live/persistence/*"))
+            if os.path.isfile(os.path.join(d, "persistence.conf"))]
+
+
+def ensure_persistence_conf(path):
+    """Ontbrekende regels (bijv. van een nieuwere versie) toevoegen; werkt vanaf de volgende start."""
+    try:
+        with open(path) as f:
+            have = {line.strip() for line in f}
+    except OSError:
+        return
+    missing = [line for line in PERSISTENCE_LINES if line not in have]
+    if missing:
+        with open(path, "a") as f:
+            f.write("".join(line + "\n" for line in missing))
+            f.flush()
+            os.fsync(f.fileno())
+
+
+def patch_boot_options(path, limit=None):
+    """Haalt 'toram' uit de opstartopties in een image of op een schijf (zelfde lengte, dus
+    het ISO-bestandssysteem blijft kloppen). Geeft het aantal aanpassingen terug."""
+    chunk = 8 * 1024 * 1024
+    overlap = len(TORAM_FROM)
+    found = []
+    with open(path, "rb") as f:
+        pos = 0
+        tail = b""
+        while limit is None or pos < limit:
+            data = f.read(chunk if limit is None else min(chunk, limit - pos))
+            if not data:
+                break
+            buf = tail + data
+            start = 0
+            while True:
+                i = buf.find(TORAM_FROM, start)
+                if i < 0:
+                    break
+                found.append(pos - len(tail) + i)
+                start = i + 1
+            tail = buf[-overlap:]
+            pos += len(data)
+    found = sorted(set(found))
+    if found:
+        with open(path, "r+b") as f:
+            for off in found:
+                f.seek(off)
+                f.write(TORAM_TO)
+            f.flush()
+            os.fsync(f.fileno())
+    return len(found)
+
+
 # ------------------------------------------------------------------ firstboot
 def firstboot():
     try:
@@ -204,6 +277,8 @@ def firstboot():
 
 
 def _firstboot():
+    for d in persistence_mounts():
+        ensure_persistence_conf(os.path.join(d, "persistence.conf"))
     settle()
     disk = boot_disk()
     if not disk:
@@ -281,15 +356,122 @@ def install(target):
         if a.read(1024 * 1024) != b.read(1024 * 1024):
             say("ERROR Controle mislukt")
             return 4
+    patch_boot_options(target, size)
     run(["blockdev", "--rereadpt", target], check=False)
     settle()
     say("PROGRESS 96")
     say("STEP Opslag voor instellingen aanmaken…")
-    part = add_persistence_partition(target)
+    with open(f"/sys/block/{os.path.basename(target)}/size") as f:
+        total = int(f.read()) * 512
+    start = RESERVE // 512 if total >= RESERVE * 3 else None
+    part = add_persistence_partition(target, start)
     say("PROGRESS 98")
     fill_persistence(part, copy_current=True)
     run(["sync"], check=False)
     say("PROGRESS 100")
+    say("DONE")
+    return 0
+
+
+# --------------------------------------------------------------------- update
+def _http(url, accept="application/vnd.github+json"):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "RadioOS-updater", "Accept": accept})
+    return urllib.request.urlopen(req, timeout=30)
+
+
+def release_info(tag=None):
+    url = f"https://api.github.com/repos/{REPO}/releases/" + (f"tags/{tag}" if tag else "latest")
+    with _http(url) as resp:
+        rel = json.loads(resp.read().decode("utf-8"))
+    assets = {a["name"]: a for a in rel.get("assets", [])}
+    iso = assets.get("radio-os-amd64.iso")
+    sha = assets.get("radio-os-amd64.iso.sha256")
+    if not iso or not sha:
+        raise RuntimeError("deze release heeft geen ISO")
+    return rel.get("tag_name", ""), iso, sha
+
+
+def iso_volume(path):
+    with open(path, "rb") as f:
+        f.seek(32808)
+        return f.read(32).decode("ascii", "replace").strip()
+
+
+def update(tag=None):
+    if tag and not TAG_RE.match(tag):
+        say("ERROR Ongeldige versie")
+        return 2
+    disk = boot_disk()
+    mounts = persistence_mounts()
+    if not disk or not mounts:
+        say("ERROR Bijwerken kan alleen op een geïnstalleerde radio")
+        return 2
+    pmnt = mounts[0]
+    ppart = run(["findmnt", "-n", "-o", "SOURCE", pmnt]).strip()
+    pname = os.path.basename(ppart)
+    if not os.path.exists(f"/sys/block/{os.path.basename(disk)}/{pname}"):
+        say("ERROR De opslag staat niet op de Radio OS-schijf")
+        return 2
+    with open(f"/sys/class/block/{pname}/start") as f:
+        room = int(f.read()) * 512
+
+    say("STEP Nieuwste versie opzoeken…")
+    tag, iso, sha = release_info(tag)
+    size = int(iso["size"])
+    if size > room:
+        say("ERROR Deze versie past niet in de huidige indeling. Installeer één keer opnieuw met de "
+            "USB-stick; daarna kan bijwerken altijd zonder wissen.")
+        return 3
+    if shutil.disk_usage(pmnt).free < size + 64 * 1024 * 1024:
+        say("ERROR Niet genoeg vrije ruimte op de schijf")
+        return 3
+    with _http(sha["browser_download_url"], "application/octet-stream") as resp:
+        want = resp.read(4096).decode("ascii", "replace").split()[0].lower()
+
+    d = os.path.join(pmnt, UPDATE_DIR)
+    os.makedirs(d, exist_ok=True)
+    for name in ("ready", "radio-os.iso"):
+        if os.path.exists(os.path.join(d, name)):
+            os.unlink(os.path.join(d, name))
+    part = os.path.join(d, "radio-os.iso.part")
+    say(f"STEP Radio OS {tag} downloaden…")
+    h = hashlib.sha256()
+    done = 0
+    last = 0.0
+    with _http(iso["browser_download_url"], "application/octet-stream") as resp, open(part, "wb") as out:
+        while True:
+            buf = resp.read(1024 * 1024)
+            if not buf:
+                break
+            out.write(buf)
+            h.update(buf)
+            done += len(buf)
+            now = time.monotonic()
+            if now - last > 0.5:
+                last = now
+                say(f"PROGRESS {done * 90.0 / size:.1f}")
+        out.flush()
+        os.fsync(out.fileno())
+    say("STEP Controleren…")
+    if done != size or h.hexdigest() != want:
+        os.unlink(part)
+        say("ERROR Download beschadigd, probeer het opnieuw")
+        return 4
+    if iso_volume(part) != "RADIO-OS":
+        os.unlink(part)
+        say("ERROR Dit is geen Radio OS-image")
+        return 4
+    patch_boot_options(part)
+    say("PROGRESS 95")
+    os.replace(part, os.path.join(d, "radio-os.iso"))
+    with open(os.path.join(d, "ready"), "w") as f:
+        f.write(f"{tag}\n")
+        f.flush()
+        os.fsync(f.fileno())
+    run(["sync"], check=False)
+    say("PROGRESS 100")
+    say(f"STEP Klaar: {tag} wordt geïnstalleerd bij het herstarten")
     say("DONE")
     return 0
 
@@ -302,6 +484,12 @@ def main(argv):
             return install(argv[2])
         except Exception as exc:
             say(f"ERROR {exc}")
+            return 1
+    if len(argv) in (2, 3) and argv[1] == "update":
+        try:
+            return update(argv[2] if len(argv) == 3 else None)
+        except Exception as exc:
+            say(f"ERROR Bijwerken mislukt: {exc}")
             return 1
     say(__doc__)
     return 2

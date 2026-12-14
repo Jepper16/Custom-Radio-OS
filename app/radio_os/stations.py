@@ -50,7 +50,12 @@ def _clean(st):
     url = str(st.get("url", "")).strip()
     if not name or not url:
         return None
-    return {"name": name, "url": url, "info": str(st.get("info", "")).strip()}
+    out = {"name": name, "url": url, "info": str(st.get("info", "")).strip()}
+    # favicon: None = nog niet opgezocht, "" = geen logo bekend
+    fav = st.get("favicon")
+    if isinstance(fav, str):
+        out["favicon"] = fav.strip()
+    return out
 
 
 class Library:
@@ -106,6 +111,16 @@ class Library:
             return j
         return index
 
+    def set_favicon(self, url, favicon):
+        """Logo-adres van een bewaarde zender vastleggen (ook '' = geen logo)."""
+        changed = False
+        for s in self.stations:
+            if s["url"] == url and s.get("favicon") != favicon:
+                s["favicon"] = favicon
+                changed = True
+        if changed:
+            self.save_stations()
+
     def reset_defaults(self):
         self.stations = [s for s in (_clean(x) for x in _read_json(DEFAULT_STATIONS, [])) if s]
         self.save_stations()
@@ -149,7 +164,8 @@ def _convert(items):
         bits = [it.get("countrycode") or "", (it.get("codec") or "").lower()]
         if it.get("bitrate"):
             bits.append(f"{it['bitrate']} kbps")
-        out.append({"name": name, "url": url, "info": " · ".join(b for b in bits if b)})
+        out.append({"name": name, "url": url, "info": " · ".join(b for b in bits if b),
+                    "favicon": (it.get("favicon") or "").strip()})
     return out
 
 
@@ -162,3 +178,22 @@ def search(text, limit=40):
 def popular(countrycode="NL", limit=40):
     params = {"limit": limit, "hidebroken": "true", "order": "clickcount", "reverse": "true"}
     return _convert(_api(f"/json/stations/bycountrycodeexact/{countrycode}", params))
+
+
+def lookup_favicon(station):
+    """Zoek het logo van een zender op radio-browser (eerst op stream-adres, dan op naam)."""
+    try:
+        items = _api("/json/stations/byurl", {"url": station["url"]})
+    except RuntimeError:
+        items = []
+    for it in items:
+        if (it.get("favicon") or "").strip():
+            return it["favicon"].strip()
+    name = station.get("name", "").strip()
+    if not name:
+        return ""
+    items = _api("/json/stations/search", {"name": name, "nameExact": "true", "limit": 20,
+                                           "hidebroken": "true", "order": "clickcount", "reverse": "true"})
+    items = [it for it in items if (it.get("favicon") or "").strip()]
+    items.sort(key=lambda it: it.get("countrycode") not in ("NL", "BE"))
+    return items[0]["favicon"].strip() if items else ""

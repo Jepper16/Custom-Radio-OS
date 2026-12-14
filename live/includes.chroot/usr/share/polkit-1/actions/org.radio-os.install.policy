@@ -13,4 +13,14 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/radio-os/install-to-disk</annotate>
   </action>
+  <action id="org.radio-os.update">
+    <description>Radio OS bijwerken naar een nieuwe versie</description>
+    <message>Toestemming nodig om Radio OS bij te werken</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/radio-os/update-system</annotate>
+  </action>
 </policyconfig>

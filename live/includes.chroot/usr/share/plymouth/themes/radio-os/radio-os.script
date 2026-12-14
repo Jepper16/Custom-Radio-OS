@@ -1,0 +1,44 @@
+# Radio OS opstartscherm: logo in het midden met een laadbalk eronder.
+
+Window.SetBackgroundTopColor(0.055, 0.067, 0.086);
+Window.SetBackgroundBottomColor(0.055, 0.067, 0.086);
+
+logo.image = Image("logo.png");
+logo.sprite = Sprite(logo.image);
+logo.x = Window.GetX() + Window.GetWidth() / 2 - logo.image.GetWidth() / 2;
+logo.y = Window.GetY() + Window.GetHeight() / 2 - logo.image.GetHeight() / 2 - 40;
+logo.sprite.SetPosition(logo.x, logo.y, 1);
+
+bar.bg = Image("progress-bg.png");
+bar.fg = Image("progress.png");
+bar.x = Window.GetX() + Window.GetWidth() / 2 - bar.bg.GetWidth() / 2;
+bar.y = logo.y + logo.image.GetHeight() + 50;
+bar.bg_sprite = Sprite(bar.bg);
+bar.bg_sprite.SetPosition(bar.x, bar.y, 2);
+bar.fg_sprite = Sprite(bar.fg.Scale(8, bar.fg.GetHeight()));
+bar.fg_sprite.SetPosition(bar.x, bar.y, 3);
+
+fun progress_callback(duration, progress) {
+    w = Math.Int(bar.fg.GetWidth() * progress);
+    if (w < 8) w = 8;
+    bar.fg_sprite.SetImage(bar.fg.Scale(w, bar.fg.GetHeight()));
+}
+Plymouth.SetBootProgressFunction(progress_callback);
+
+# 'plymouth display-message --text=update' tijdens het bijwerken (zie radio-os-update)
+message.image = Image("update.png");
+message.sprite = Sprite();
+fun message_callback(text) {
+    if (text == "update") {
+        message.sprite.SetImage(message.image);
+        message.sprite.SetPosition(Window.GetX() + Window.GetWidth() / 2 - message.image.GetWidth() / 2,
+                                   bar.y + 40, 4);
+    }
+}
+Plymouth.SetMessageFunction(message_callback);
+
+# bij het afsluiten blijft het laatste beeld staan tot de radio verschijnt: balk vol
+fun quit_callback() {
+    bar.fg_sprite.SetImage(bar.fg);
+}
+Plymouth.SetQuitFunction(quit_callback);

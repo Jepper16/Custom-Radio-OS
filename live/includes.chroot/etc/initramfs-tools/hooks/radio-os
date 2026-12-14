@@ -1,0 +1,11 @@
+#!/bin/sh
+# Radio OS: bijwerk-script en ext4 in het initramfs
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+# shellcheck source=/dev/null
+. /usr/share/initramfs-tools/hook-functions
+copy_file script /usr/lib/radio-os/radio-os-flash /bin/radio-os-flash
+manual_add_modules ext4

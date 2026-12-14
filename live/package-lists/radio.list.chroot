@@ -18,9 +18,13 @@ ca-certificates
 intel-microcode
 amd64-microcode
 
-# opslag/installatie
+# opslag/installatie en bijwerken
 fdisk
 e2fsprogs
+busybox
+
+# opstartscherm
+plymouth
 
 # netwerk
 network-manager
@@ -42,6 +46,11 @@ pipewire-alsa
 wireplumber
 alsa-ucm-conf
 alsa-topology-conf
+pulseaudio-utils
+
+# bluetooth-luidsprekers en -koptelefoons
+bluez
+libspa-0.2-bluetooth
 
 # de radio zelf
 python3

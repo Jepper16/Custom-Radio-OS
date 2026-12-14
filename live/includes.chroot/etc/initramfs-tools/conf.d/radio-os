@@ -1,0 +1,2 @@
+# Grafische drivers vroeg laden voor het opstartscherm
+FRAMEBUFFER=y

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Radio OS
+Description=Opstartscherm van Radio OS: logo met laadbalk
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/radio-os
+ScriptFile=/usr/share/plymouth/themes/radio-os/radio-os.script

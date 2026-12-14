@@ -26,13 +26,16 @@ jobs:
       - name: Afhankelijkheden
         run: |
           sudo apt-get update
-          sudo apt-get install -y fonts-dejavu-core shellcheck
+          sudo apt-get install -y fonts-dejavu-core shellcheck busybox
           pip install pygame pyflakes pytest
       - name: Lint
         run: |
           python -m pyflakes app tests tools/*.py live/includes.chroot/usr/lib/radio-os/radio-storage
           shellcheck build.sh tools/*.sh live/includes.chroot/usr/lib/radio-os/{session,install-to-disk} \
-            live/hooks/normal/*.hook.chroot
+            live/hooks/normal/*.hook.chroot live/includes.chroot/usr/lib/radio-os/update-system
+          shellcheck -s sh live/includes.chroot/usr/lib/radio-os/radio-os-flash \
+            live/includes.chroot/etc/initramfs-tools/hooks/radio-os \
+            live/includes.chroot/etc/initramfs-tools/scripts/init-premount/radio-os-update
       - name: Tests
         run: python -m pytest -q tests
 
@@ -88,13 +91,17 @@ jobs:
           path: out/*.log
 
   boot-test:
-    name: Opstarttest (${{ matrix.firmware }})
+    name: Opstarttest (${{ matrix.name }})
     needs: iso
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        firmware: [bios, uefi]
+        include:
+          - { name: bios, firmware: bios, mode: usb }
+          - { name: uefi, firmware: uefi, mode: usb }
+          # geïnstalleerde radio met een klaargezette nieuwe versie
+          - { name: bijwerken, firmware: uefi, mode: update }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -109,35 +116,51 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Opstarten vanaf virtuele USB-stick
+      - name: Geïnstalleerde schijf met update maken
+        if: matrix.mode == 'update'
+        run: |
+          mkdir -p vm
+          sudo tools/make-update-disk.sh out/radio-os-amd64.iso vm/stick.img
+          sudo chown "$(id -u)" vm/stick.img
+      - name: Opstarten in een virtuele machine
         env:
           FIRMWARE: ${{ matrix.firmware }}
-          HEADLESS: "360"
-          SHOT: ${{ github.workspace }}/screen-${{ matrix.firmware }}.ppm
+          HEADLESS: ${{ matrix.mode == 'update' && '420' || '360' }}
+          EARLY: ${{ matrix.mode == 'update' && '45' || '20' }}
+          SHOT: ${{ github.workspace }}/screen-${{ matrix.name }}.ppm
+          EARLY_SHOT: ${{ github.workspace }}/early-${{ matrix.name }}.ppm
           WORK: ${{ github.workspace }}/vm
+          DISK: ${{ matrix.mode == 'update' && format('{0}/vm/stick.img', github.workspace) || '' }}
         run: |
           mkdir -p vm
           tools/run-in-qemu.sh out/radio-os-amd64.iso | tee boot.txt
-      - name: Logboeken van de virtuele stick
+      - name: Logboeken van de virtuele schijf
         if: always()
-        run: tools/vm-logs.sh vm/stick.img ${{ matrix.firmware }}
+        run: tools/vm-logs.sh vm/stick.img ${{ matrix.name }}
       - name: Opslagpartitie aangemaakt?
         run: grep -q 'type=83' boot.txt
+      - name: Bijgewerkt en instellingen bewaard?
+        if: matrix.mode == 'update'
+        run: sudo tools/check-update-disk.sh vm/stick.img
       - name: Radio-app op het scherm?
         if: always()
         run: |
-          python3 -c "from PIL import Image; Image.open('screen-${{ matrix.firmware }}.ppm').save('screen-${{ matrix.firmware }}.png')" || true
-          if ! python3 tools/check-screenshot.py screen-${{ matrix.firmware }}.png > check.txt; then
+          for f in screen early; do
+            python3 -c "from PIL import Image; Image.open('$f-${{ matrix.name }}.ppm').save('$f-${{ matrix.name }}.png')" || true
+          done
+          if ! python3 tools/check-screenshot.py screen-${{ matrix.name }}.png > check.txt; then
             msg=$(sed -e 's/%/%25/g' check.txt | awk '{printf "%s%%0A", $0}')
-            echo "::error title=Schermafdruk (${{ matrix.firmware }})::${msg}"
+            echo "::error title=Schermafdruk (${{ matrix.name }})::${msg}"
             exit 1
           fi
           cat check.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshot-${{ matrix.firmware }}
-          path: screen-*.png
+          name: screenshot-${{ matrix.name }}
+          path: |
+            screen-*.png
+            early-*.png
           if-no-files-found: ignore
 
   release:

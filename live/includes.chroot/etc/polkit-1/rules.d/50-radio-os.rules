@@ -1,5 +1,5 @@
 // Radio OS: de gebruiker 'radio' mag zonder wachtwoord wifi beheren,
-// de computer uitzetten/herstarten en (vanaf de USB-stick) installeren.
+// de computer uitzetten/herstarten, (vanaf de USB-stick) installeren en bijwerken.
 // Verder niets: er is geen sudo en het root-account is vergrendeld.
 polkit.addRule(function (action, subject) {
     if (subject.user !== "radio") {
@@ -19,7 +19,7 @@ polkit.addRule(function (action, subject) {
     if (power.indexOf(action.id) >= 0) {
         return polkit.Result.YES;
     }
-    if (action.id === "org.radio-os.install") {
+    if (action.id === "org.radio-os.install" || action.id === "org.radio-os.update") {
         return polkit.Result.YES;
     }
     return polkit.Result.NOT_HANDLED;

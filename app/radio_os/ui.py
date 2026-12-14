@@ -9,13 +9,13 @@ import time
 
 import pygame
 
+from . import logos as L
 from . import player as P
 from . import stations as S
 from . import system as SYS
+from .version import VERSION
 
 log = logging.getLogger("radio.ui")
-
-VERSION = "1.0"
 
 # ------------------------------------------------------------------- kleuren
 BG = (14, 17, 22)
@@ -144,6 +144,43 @@ def draw_icon(surf, kind, rect, color):
         pygame.draw.arc(surf, color, pygame.Rect(cx - bw * 0.35, cy - s * 0.75, bw * 0.7, s * 1.1),
                         0, math.pi, max(2, int(s * 0.15)))
         pygame.draw.rect(surf, color, body, border_radius=max(1, int(s * 0.12)))
+
+
+def draw_logo(surf, app, st, rect):
+    """Zenderlogo in een afgerond vierkant; zonder logo de beginletters van de naam."""
+    radius = int(rect.w * 0.18)
+    img = app.logos.get(st, int(rect.w * 0.84)) if st else None
+    if img:
+        pygame.draw.rect(surf, (244, 244, 246), rect, border_radius=radius)
+        surf.blit(img, img.get_rect(center=rect.center))
+    else:
+        pygame.draw.rect(surf, PANEL_HI, rect, border_radius=radius)
+        blit_text(surf, app.fonts, L.initials(st["name"] if st else ""), max(8, int(rect.h * 0.36)), ACCENT,
+                  rect.center, "center", bold=True)
+
+
+def draw_battery(surf, app, bat, right, cy):
+    """Accu-symbool met percentage; geeft de linkerkant terug."""
+    u = app.u
+    body = pygame.Rect(0, 0, int(u * 5.6), int(u * 2.8))
+    body.midright = (right - int(u * 0.7), cy)
+    pct = max(0, min(100, bat["percent"]))
+    low = pct <= 15 and not bat["plugged"]
+    col = BAD if low else (GOOD if bat["plugged"] else TEXT)
+    pygame.draw.rect(surf, MUTED, body, max(1, u // 3), border_radius=max(2, u // 2))
+    pygame.draw.rect(surf, MUTED, (body.right, cy - u * 0.6, u * 0.6, u * 1.2), border_radius=1)
+    inner = body.inflate(-u, -u)
+    inner.w = max(1, int(inner.w * pct / 100))
+    pygame.draw.rect(surf, col, inner, border_radius=max(1, u // 4))
+    if bat["charging"]:
+        cx, h = body.centerx, body.h * 0.42
+        pts = [(cx + h * 0.15, cy - h), (cx - h * 0.45, cy + h * 0.1), (cx - h * 0.02, cy + h * 0.1),
+               (cx - h * 0.15, cy + h), (cx + h * 0.45, cy - h * 0.1), (cx + h * 0.02, cy - h * 0.1)]
+        pygame.draw.polygon(surf, BG, [(x + 1, y + 1) for x, y in pts])
+        pygame.draw.polygon(surf, TEXT, pts)
+    r = blit_text(surf, app.fonts, f"{pct}%", app.fs_small, BAD if low else MUTED,
+                  (body.x - u, cy), "midright")
+    return r.x
 
 
 def draw_signal(surf, rect, level, color, dim):
@@ -428,8 +465,10 @@ class MainScreen(Screen):
         if playing:
             pygame.draw.rect(surf, ACCENT, (inner.x, inner.y + app.u, app.u * 0.6, inner.h - app.u * 2),
                              border_radius=3)
-        x = inner.x + app.u * 2
-        maxw = inner.w - app.u * 3
+        lr = pygame.Rect(inner.x + app.u * 1.4, inner.y + app.u * 0.8, inner.h - app.u * 1.6, inner.h - app.u * 1.6)
+        draw_logo(surf, app, st, lr)
+        x = lr.right + app.u * 1.6
+        maxw = inner.right - x - app.u
         if st.get("info"):
             blit_text(surf, app.fonts, st["name"], app.fs_normal, ACCENT if playing else TEXT,
                       (x, inner.centery + 1), "bottomleft", bold=True, max_w=maxw)
@@ -473,8 +512,10 @@ class MainScreen(Screen):
             net, col = "Geen netwerk", BAD
         blit_text(surf, app.fonts, net, app.fs_small, col, (u * 2, app.bar_h // 2), "midleft",
                   max_w=app.w * 0.4)
-        blit_text(surf, app.fonts, time.strftime("%H:%M"), app.fs_large, TEXT,
-                  (app.w - u * 2, app.bar_h // 2), "midright", bold=True)
+        clock = blit_text(surf, app.fonts, time.strftime("%H:%M"), app.fs_large, TEXT,
+                          (app.w - u * 2, app.bar_h // 2), "midright", bold=True)
+        if app.battery:
+            draw_battery(surf, app, app.battery, clock.x - u * 2, app.bar_h // 2)
         if app.sleep_until:
             mins = max(0, int((app.sleep_until - time.monotonic() + 59) // 60))
             blit_text(surf, app.fonts, f"Slaaptimer: {mins} min", app.fs_small, ACCENT,
@@ -485,6 +526,10 @@ class MainScreen(Screen):
         pygame.draw.rect(surf, PANEL, r, border_radius=int(u * 2))
         tx, tw = r.x + u * 3, r.w - u * 6
         y = r.y + u * 2.5
+        if app.current_station:
+            size = int(min(r.h * 0.3, r.w * 0.22))
+            draw_logo(surf, app, app.current_station, pygame.Rect(tx, y, size, size))
+            tx, tw = tx + size + u * 2.5, tw - size - u * 2.5
         name = app.current_name or "Kies een zender"
         title_size = app.fs_huge if app.fonts.get(app.fs_huge, True).size(name)[0] <= tw else app.fs_large
         rr = blit_text(surf, app.fonts, name, title_size, TEXT, (tx, y), bold=True, max_w=tw)
@@ -569,7 +614,10 @@ class SearchScreen(Screen):
         add = pygame.Rect(inner.right - inner.h, inner.y, inner.h, inner.h)
         fav = app.lib.index_of(st["url"]) >= 0
         draw_icon(surf, "check" if fav else "plus", add.inflate(-app.u, -app.u), GOOD if fav else ACCENT)
-        x, maxw = inner.x + app.u * 2, inner.w - inner.h - app.u * 3
+        lr = pygame.Rect(inner.x + app.u * 0.8, inner.y + app.u * 0.8, inner.h - app.u * 1.6, inner.h - app.u * 1.6)
+        draw_logo(surf, app, st, lr)
+        x = lr.right + app.u * 1.6
+        maxw = add.x - x - app.u
         blit_text(surf, app.fonts, st["name"], app.fs_normal, ACCENT if playing else TEXT,
                   (x, inner.centery + 1), "bottomleft", bold=True, max_w=maxw)
         blit_text(surf, app.fonts, st.get("info", ""), app.fs_small, MUTED, (x, inner.centery + 2),
@@ -735,6 +783,8 @@ class SettingsScreen(MenuScreen):
         rot = app.lib.state.get("rotation", 0)
         rows = [
             {"label": "Wifi", "sub": net, "action": lambda: app.push(WifiScreen(app))},
+            {"label": "Geluid", "sub": "Luidsprekers, koptelefoon, HDMI of Bluetooth",
+             "action": lambda: app.push(SoundScreen(app))},
             {"label": "Zenders beheren", "sub": f"{len(app.lib.stations)} zenders · volgorde en verwijderen",
              "action": lambda: app.push(ManageScreen(app))},
             {"label": "Scherm uit", "sub": "De radio speelt door · tik op het scherm om het weer aan te zetten",
@@ -743,6 +793,8 @@ class SettingsScreen(MenuScreen):
             {"label": "Automatisch afspelen bij aanzetten",
              "sub": "Aan" if app.lib.state.get("autoplay", True) else "Uit", "action": self.toggle_autoplay},
         ]
+        rows.append({"label": "Bijwerken", "sub": f"Radio OS {VERSION} · zoeken naar een nieuwe versie",
+                     "action": lambda: app.push(UpdateScreen(app))})
         if self.install_ok:
             rows.append({"label": "Installeren op deze computer",
                          "sub": "Radio OS vast op de interne schijf zetten", "style": "accent",
@@ -893,6 +945,137 @@ class WifiScreen(MenuScreen):
         self.btn_scan.draw(surf, self.app, self.app.pressed(self.btn_scan.rect))
 
 
+def draw_info_row(surf, app, rect, row):
+    font = app.fonts.get(app.fs_small)
+    lines = wrap(font, row["label"], rect.w - app.u * 2, 2)
+    y = rect.centery - len(lines) * font.get_linesize() // 2
+    for line in lines:
+        y = blit_text(surf, app.fonts, line, app.fs_small, MUTED, (rect.x + app.u, y)).bottom
+
+
+class SoundScreen(MenuScreen):
+    title = "Geluid"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.outputs = []
+        self.status = "Geluidsuitgangen zoeken…"
+        self.bt_ok = False
+        self._next = 0
+        app.run_bg(SYS.bt_available, lambda res, err: setattr(self, "bt_ok", bool(res)))
+
+    def got(self, res, err):
+        self.outputs = res or []
+        self.status = "Tik op de uitgang waar het geluid uit moet komen" if self.outputs \
+            else "Geen geluidsuitgang gevonden"
+
+    def tick(self):
+        if time.monotonic() >= self._next:
+            self._next = time.monotonic() + 3
+            self.app.run_bg(SYS.audio_outputs, self.got)
+        super().tick()
+
+    def rows(self):
+        rows = [{"label": self.status, "info": True}]
+        for o in self.outputs:
+            rows.append({"label": o["label"], "sub": ("In gebruik · " if o["active"] else "") + o["sub"],
+                         "out": o, "style": "accent" if o["active"] else None})
+        if self.bt_ok:
+            rows.append({"label": "Bluetooth-luidspreker of -koptelefoon",
+                         "sub": "Koppelen en verbinden", "action": lambda: self.app.push(BluetoothScreen(self.app))})
+        return rows
+
+    def draw_row(self, surf, rect, row, i):
+        if row.get("info"):
+            draw_info_row(surf, self.app, rect, row)
+            return
+        super().draw_row(surf, rect, row, i)
+        o = row.get("out")
+        if o and o["active"]:
+            app = self.app
+            inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
+            draw_icon(surf, "check", pygame.Rect(inner.right - inner.h, inner.y, inner.h, inner.h), GOOD)
+
+    def tap_row(self, i, row, pos, rect):
+        if row.get("action"):
+            row["action"]()
+            return
+        o = row.get("out")
+        if not o or o["active"]:
+            return
+        app = self.app
+
+        def done(res, err):
+            ok, msg = res if res else (False, str(err))
+            app.toast(msg, bad=not ok)
+            self._next = 0
+
+        app.run_bg(lambda: SYS.set_audio_output(o), done, busy="Overschakelen…")
+
+
+class BluetoothScreen(MenuScreen):
+    title = "Bluetooth"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.devs = []
+        self.status = ""
+        self.scan()
+
+    def layout(self, w, h):
+        super().layout(w, h)
+        self.btn_scan = self.header_button("Opnieuw zoeken", self.scan)
+        self.buttons.append(self.btn_scan)
+
+    def got(self, res, err):
+        if err:
+            self.status = f"Bluetooth werkt niet: {err}"
+            return
+        self.devs = res or []
+        self.status = ("Tik op een apparaat om te verbinden" if self.devs else
+                       "Niets gevonden. Zet je luidspreker in koppelmodus en tik op ‘Opnieuw zoeken’.")
+
+    def scan(self):
+        self.status = "Zoeken… zet je luidspreker of koptelefoon in koppelmodus"
+        self.app.run_bg(SYS.bt_scan, self.got)
+
+    def rows(self):
+        rows = [{"label": self.status, "info": True}]
+        for d in self.devs:
+            sub = "Verbonden · tik om te vergeten" if d["connected"] else (
+                "Gekoppeld · tik om te verbinden" if d["paired"] else "Tik om te koppelen")
+            rows.append({"label": d["name"], "sub": sub, "dev": d, "style": "accent" if d["connected"] else None})
+        return rows
+
+    def draw_row(self, surf, rect, row, i):
+        if row.get("info"):
+            draw_info_row(surf, self.app, rect, row)
+            return
+        super().draw_row(surf, rect, row, i)
+
+    def tap_row(self, i, row, pos, rect):
+        d = row.get("dev")
+        if not d:
+            return
+        app = self.app
+        refresh = lambda *a: app.run_bg(SYS.bt_devices, self.got)  # noqa: E731
+        if d["connected"]:
+            app.confirm("Apparaat vergeten?", f"{d['name']} wordt ontkoppeld. Daarna kun je het opnieuw koppelen.",
+                        "Vergeten", lambda: app.run_bg(lambda: SYS.bt_forget(d["mac"]), refresh, busy="Bezig…"))
+            return
+
+        def done(res, err):
+            ok, msg = res if res else (False, str(err))
+            app.toast(msg, bad=not ok)
+            refresh()
+
+        app.run_bg(lambda: SYS.bt_connect(d["mac"]), done, busy=f"Verbinden met {d['name']}…")
+
+    def draw(self, surf):
+        super().draw(surf)
+        self.btn_scan.draw(surf, self.app, self.app.pressed(self.btn_scan.rect))
+
+
 class TextInputScreen(Screen):
     def __init__(self, app, title, secret=False, on_ok=None):
         super().__init__(app)
@@ -955,7 +1138,187 @@ class TextInputScreen(Screen):
         self.kb.draw(surf, app, app.press_pos)
 
 
-class InstallScreen(MenuScreen):
+class HelperRun:
+    """Leest de voortgang van een root-hulpprogramma: regels 'STEP …', 'PROGRESS nn', 'ERROR …', 'DONE'."""
+
+    def init_helper(self):
+        self.progress = 0.0
+        self.proc = None
+        self.lines = queue.Queue()
+        self.last_other = ""
+        self.got_error = False
+
+    def start_helper(self, proc):
+        self.proc = proc
+
+        def reader(p):
+            for line in p.stdout:
+                self.lines.put(line.strip())
+            self.lines.put(("EXIT", p.wait()))
+
+        threading.Thread(target=reader, args=(proc,), daemon=True).start()
+
+    def poll_helper(self):
+        """Verwerkt nieuwe regels; geeft 'done', 'error' of None terug."""
+        result = None
+        while True:
+            try:
+                line = self.lines.get_nowait()
+            except queue.Empty:
+                return result
+            if isinstance(line, tuple):
+                if line[1] == 0:
+                    result = result or "done"
+                else:
+                    if not self.got_error:
+                        extra = f": {self.last_other}" if self.last_other else ""
+                        self.detail = f"Mislukt (code {line[1]}){extra}"
+                    result = "error"
+            elif line.startswith("PROGRESS "):
+                try:
+                    self.progress = float(line.split()[1]) / 100.0
+                except ValueError:
+                    pass
+            elif line.startswith("STEP "):
+                self.detail = line[5:]
+            elif line.startswith("ERROR "):
+                self.detail = line[6:]
+                self.got_error = True
+            elif line == "DONE":
+                result = "done"
+            elif line.strip():
+                self.last_other = line.strip()[:200]  # bijv. een foutmelding van pkexec
+                log.warning("hulpprogramma: %s", self.last_other)
+
+
+def draw_progress(surf, app, detail, progress, note):
+    cx, cy = app.w // 2, app.h // 2
+    blit_text(surf, app.fonts, detail, app.fs_normal, TEXT, (cx, cy - app.u * 6), "center",
+              max_w=app.w - app.u * 4)
+    bar = pygame.Rect(app.u * 6, cy, app.w - app.u * 12, app.u * 3)
+    pygame.draw.rect(surf, LINE, bar, border_radius=app.u)
+    fill = bar.copy()
+    fill.w = int(bar.w * max(0.0, min(1.0, progress)))
+    pygame.draw.rect(surf, ACCENT, fill, border_radius=app.u)
+    blit_text(surf, app.fonts, f"{int(progress * 100)}%  –  {note}", app.fs_small, MUTED,
+              (cx, bar.bottom + app.u * 3), "center")
+
+
+class UpdateScreen(HelperRun, MenuScreen):
+    title = "Bijwerken"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.init_helper()
+        self.phase = "checking"   # checking / list / running / ready / error
+        self.detail = "Zoeken naar een nieuwe versie…"
+        self.release = None
+        self.allowed = False
+        self.done_btn = None
+        self.check()
+
+    def check(self):
+        self.phase, self.detail, self.release = "checking", "Zoeken naar een nieuwe versie…", None
+
+        def work():
+            return SYS.can_update(), SYS.check_update(VERSION)
+
+        def done(res, err):
+            if err or not res:
+                self.phase, self.detail = "list", "Kan niet zoeken naar updates – is er internet?"
+                return
+            self.allowed, self.release = res
+            self.phase = "list"
+            if self.release["newer"]:
+                self.detail = f"Nieuwe versie beschikbaar: {self.release['tag']} (je hebt {VERSION})"
+            else:
+                self.detail = f"Je hebt de nieuwste versie ({VERSION})."
+
+        self.app.run_bg(work, done)
+
+    def rows(self):
+        if self.phase not in ("checking", "list"):
+            return []
+        rows = [{"label": self.detail, "info": True}]
+        if self.phase == "list" and self.release and self.release["newer"]:
+            if self.allowed:
+                rows.append({"label": f"Bijwerken naar {self.release['tag']}",
+                             "sub": "Downloaden en installeren · je zenders en wifi blijven bewaard",
+                             "style": "accent", "action": self.confirm_update})
+            else:
+                rows.append({"label": "Bijwerken kan alleen op een geïnstalleerde radio",
+                             "sub": "Vanaf de USB-stick: zet de nieuwe versie op de stick en installeer opnieuw"})
+        if self.phase == "list":
+            rows.append({"label": "Opnieuw zoeken", "action": self.check})
+        return rows
+
+    def draw_row(self, surf, rect, row, i):
+        if row.get("info"):
+            draw_info_row(surf, self.app, rect, row)
+            return
+        super().draw_row(surf, rect, row, i)
+
+    def confirm_update(self):
+        tag = self.release["tag"]
+        self.app.confirm(f"Bijwerken naar {tag}?",
+                         "De nieuwe versie wordt gedownload (ongeveer 1 GB). Daarna herstart de radio en wordt "
+                         "hij geïnstalleerd. Je zenders en wifi blijven bewaard.", "Bijwerken",
+                         lambda: self.start(tag))
+
+    def start(self, tag):
+        self.phase, self.detail, self.progress = "running", "Bezig…", 0.0
+        self.got_error, self.last_other = False, ""
+        try:
+            self.start_helper(SYS.start_update(tag))
+        except OSError as exc:
+            self.phase, self.detail = "error", str(exc)
+
+    def tick(self):
+        super().tick()
+        res = self.poll_helper()
+        if self.phase == "running" and res == "done":
+            self.phase = "ready"
+        elif self.phase == "running" and res == "error":
+            self.phase = "error"
+
+    def key(self, ev):
+        return self.phase == "running" and ev.key == pygame.K_ESCAPE
+
+    def tap(self, pos):
+        if self.phase == "running":
+            return True
+        if self.phase == "ready" and self.done_btn and self.done_btn.hit(pos):
+            self.done_btn.action()
+            return True
+        return super().tap(pos)
+
+    def draw(self, surf):
+        super().draw(surf)
+        app = self.app
+        cx, cy = app.w // 2, app.h // 2
+        if self.phase == "running":
+            draw_progress(surf, app, self.detail, self.progress, "de radio blijft gewoon spelen")
+        elif self.phase == "ready":
+            blit_text(surf, app.fonts, "Klaar om bij te werken", app.fs_large, GOOD, (cx, cy - app.u * 10),
+                      "center", bold=True)
+            font = app.fonts.get(app.fs_small)
+            y = cy - app.u * 5
+            for line in wrap(font, "Bij het herstarten wordt de nieuwe versie geïnstalleerd (ongeveer een minuut). "
+                             "Niet uitzetten tijdens het bijwerken.", app.w - app.u * 8, 3):
+                y = blit_text(surf, app.fonts, line, app.fs_small, TEXT, (cx, y), "midtop").bottom
+            self.done_btn = Button((cx - app.u * 20, y + app.u * 4, app.u * 40, app.bar_h), "Nu herstarten",
+                                   lambda: app.run_bg(SYS.reboot), style="accent")
+            self.done_btn.draw(surf, app, app.pressed(self.done_btn.rect))
+        elif self.phase == "error":
+            blit_text(surf, app.fonts, "Bijwerken mislukt", app.fs_large, BAD, (cx, cy - app.u * 6),
+                      "center", bold=True)
+            font = app.fonts.get(app.fs_small)
+            y = cy
+            for line in wrap(font, self.detail, app.w - app.u * 8, 3):
+                y = blit_text(surf, app.fonts, line, app.fs_small, TEXT, (cx, y), "midtop").bottom
+
+
+class InstallScreen(HelperRun, MenuScreen):
     title = "Radio OS installeren"
 
     def __init__(self, app, first_run=False, targets=None):
@@ -964,12 +1327,9 @@ class InstallScreen(MenuScreen):
         self.phase = "choose"   # choose / running / done / error
         self.targets = []
         self.boot_name = None
-        self.last_other = ""
         self._next_check = 0
-        self.progress = 0.0
+        self.init_helper()
         self.detail = "Schijven zoeken…"
-        self.proc = None
-        self.lines = queue.Queue()
         self.done_btn = None
         app.run_bg(SYS.boot_disk, lambda res, err: setattr(self, "boot_name", res))
         if targets is not None:
@@ -1024,17 +1384,9 @@ class InstallScreen(MenuScreen):
         self.detail = "Bezig met kopiëren…"
         self.list.set_items([])
         try:
-            self.proc = SYS.start_install(t["dev"])
+            self.start_helper(SYS.start_install(t["dev"]))
         except OSError as exc:
             self.phase, self.detail = "error", str(exc)
-            return
-
-        def reader(proc):
-            for line in proc.stdout:
-                self.lines.put(line.strip())
-            self.lines.put(("EXIT", proc.wait()))
-
-        threading.Thread(target=reader, args=(self.proc,), daemon=True).start()
 
     def tick(self):
         super().tick()
@@ -1044,33 +1396,9 @@ class InstallScreen(MenuScreen):
             if not SYS.boot_disk_present(self.boot_name):
                 self.phase = "rebooting"
                 self.app.run_bg(SYS.reboot)
-        while True:
-            try:
-                line = self.lines.get_nowait()
-            except queue.Empty:
-                break
-            if isinstance(line, tuple):
-                if line[1] == 0 and self.phase == "running":
-                    self.phase = "done"
-                elif self.phase == "running":
-                    self.phase = "error"
-                    if self.detail.startswith("Bezig"):
-                        extra = f": {self.last_other}" if self.last_other else ""
-                        self.detail = f"Installatie mislukt (code {line[1]}){extra}"
-            elif line.startswith("PROGRESS "):
-                try:
-                    self.progress = float(line.split()[1]) / 100.0
-                except ValueError:
-                    pass
-            elif line.startswith("STEP "):
-                self.detail = line[5:]
-            elif line.startswith("ERROR "):
-                self.detail = line[6:]
-            elif line == "DONE":
-                self.phase = "done"
-            elif line.strip():
-                self.last_other = line.strip()[:200]  # bijv. een foutmelding van pkexec
-                log.warning("installatie: %s", self.last_other)
+        res = self.poll_helper()
+        if self.phase == "running" and res:
+            self.phase = res
 
     def key(self, ev):
         return self.phase == "running" and ev.key == pygame.K_ESCAPE
@@ -1090,15 +1418,7 @@ class InstallScreen(MenuScreen):
             return
         cx, cy = app.w // 2, app.h // 2
         if self.phase == "running":
-            blit_text(surf, app.fonts, self.detail, app.fs_normal, TEXT, (cx, cy - app.u * 6), "center",
-                      max_w=app.w - app.u * 4)
-            bar = pygame.Rect(app.u * 6, cy, app.w - app.u * 12, app.u * 3)
-            pygame.draw.rect(surf, LINE, bar, border_radius=app.u)
-            fill = bar.copy()
-            fill.w = int(bar.w * self.progress)
-            pygame.draw.rect(surf, ACCENT, fill, border_radius=app.u)
-            blit_text(surf, app.fonts, f"{int(self.progress * 100)}%  –  niet uitzetten!", app.fs_small, MUTED,
-                      (cx, bar.bottom + app.u * 3), "center")
+            draw_progress(surf, app, self.detail, self.progress, "niet uitzetten!")
         elif self.phase == "done":
             blit_text(surf, app.fonts, "Installatie voltooid", app.fs_large, GOOD, (cx, cy - app.u * 10),
                       "center", bold=True)
@@ -1186,6 +1506,10 @@ class App:
                                volume=self.lib.state.get("volume", 60))
         self.current_url = None
         self.current_name = None
+        self.current_station = None
+        self.logos = L.LogoCache(on_favicon=self.lib.set_favicon)
+        self.battery = SYS.battery()
+        self._next_battery = 0
         self.stack = [MainScreen(self)]
         self.dialog = None
         self.busy = None
@@ -1209,8 +1533,11 @@ class App:
             # opgestart vanaf de USB-stick op een computer met een interne schijf: eerst installeren
             self.push(InstallScreen(self, first_run=True, targets=targets))
         elif self.lib.state.get("autoplay", True) and self.lib.state.get("last_url"):
-            self.play_station({"name": self.lib.state.get("last_name") or "Radio",
-                               "url": self.lib.state["last_url"]}, save=False)
+            url = self.lib.state["last_url"]
+            i = self.lib.index_of(url)
+            st = self.lib.stations[i] if i >= 0 else {"name": self.lib.state.get("last_name") or "Radio",
+                                                      "url": url}
+            self.play_station(st, save=False)
 
     def installer_targets(self):
         if os.environ.get("RADIO_NO_INSTALLER"):
@@ -1338,6 +1665,7 @@ class App:
     # ---------------------------------------------------------- radio
     def play_station(self, st, save=True):
         self.current_url, self.current_name = st["url"], st["name"]
+        self.current_station = st
         self.player.play(st["url"])
         self.lib.state["last_url"], self.lib.state["last_name"] = st["url"], st["name"]
         if save:
@@ -1503,6 +1831,10 @@ class App:
         if now >= self._next_net:
             self._next_net = now + 5
             self.refresh_net()
+        if now >= self._next_battery:
+            self._next_battery = now + 30
+            self.battery = SYS.battery()
+        self.logos.poll()
         if self.sleep_until and now >= self.sleep_until:
             self.sleep_until, self.sleep_index = None, 0
             self.player.stop()

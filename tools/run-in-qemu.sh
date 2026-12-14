@@ -6,20 +6,30 @@
 #
 # Voor de automatische test (CI): HEADLESS=<seconden> SHOT=<bestand.ppm>
 # start zonder venster en maakt na het opgegeven aantal seconden een schermafdruk.
+# EARLY=<seconden> EARLY_SHOT=<bestand.ppm> maakt daarnaast een vroege schermafdruk (opstartscherm).
+# DISK=<image> start een kant-en-klare schijf als interne SATA-schijf in plaats van de ISO als stick.
 set -euo pipefail
 
-ISO="${1:?Gebruik: $0 <radio-os.iso>}"
+ISO="${1:-}"
 FIRMWARE="${FIRMWARE:-bios}"
 WORK="${WORK:-$(mktemp -d)}"
-STICK="$WORK/stick.img"
 
-cp "$ISO" "$STICK"
-truncate -s 4G "$STICK"
+# shellcheck disable=SC2054  # komma's horen bij de QEMU-opties
+if [ -n "${DISK:-}" ]; then
+    STICK="$DISK"
+    DEV=(-device ahci,id=ahci -device ide-hd,drive=stick,bus=ahci.0,bootindex=0)
+else
+    [ -n "$ISO" ] || { echo "Gebruik: $0 <radio-os.iso>" >&2; exit 1; }
+    STICK="$WORK/stick.img"
+    cp "$ISO" "$STICK"
+    truncate -s 4G "$STICK"
+    DEV=(-device usb-storage,drive=stick,bootindex=0)
+fi
 
 # shellcheck disable=SC2054  # komma's horen bij de QEMU-opties
 ARGS=(-m 4096 -smp 2
       -drive if=none,id=stick,format=raw,file="$STICK"
-      -device qemu-xhci -device usb-storage,drive=stick,bootindex=0
+      -device qemu-xhci "${DEV[@]}"
       -device usb-tablet
       -vga std
       -nic user,model=virtio-net-pci
@@ -35,15 +45,23 @@ if [ -n "${HEADLESS:-}" ]; then
     MON="$WORK/monitor.sock"
     qemu-system-x86_64 "${ARGS[@]}" -display none -monitor unix:"$MON",server,nowait &
     QPID=$!
-    sleep "$HEADLESS"
-    python3 - "$MON" "${SHOT:-$WORK/screen.ppm}" <<'PY'
+    python3 - "$MON" "${EARLY:-0}" "${EARLY_SHOT:-$WORK/early.ppm}" "$HEADLESS" "${SHOT:-$WORK/screen.ppm}" <<'PY'
 import socket, sys, time
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5)
-s.sendall(f"screendump {sys.argv[2]}\n".encode()); time.sleep(2); s.sendall(b"quit\n"); time.sleep(1)
+mon, early, early_shot, late, shot = sys.argv[1], float(sys.argv[2]), sys.argv[3], float(sys.argv[4]), sys.argv[5]
+t0 = time.monotonic()
+while True:
+    try:
+        s = socket.socket(socket.AF_UNIX); s.connect(mon); break
+    except OSError:
+        time.sleep(0.2)
+for at, path in ([(early, early_shot)] if early else []) + [(late, shot)]:
+    time.sleep(max(0.0, at - (time.monotonic() - t0)))
+    s.sendall(f"screendump {path}\n".encode()); time.sleep(2)
+s.sendall(b"quit\n"); time.sleep(1)
 PY
     wait "$QPID" || true
     echo "Schermafdruk: ${SHOT:-$WORK/screen.ppm}"
-    echo "Partities op de virtuele stick:"
+    echo "Partities op de virtuele schijf:"
     sfdisk -d "$STICK" || true
 else
     exec qemu-system-x86_64 "${ARGS[@]}"

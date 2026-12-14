@@ -1,0 +1,60 @@
+#!/bin/sh
+# Radio OS bijwerken: schrijft een nieuw image over het oude systeem en zet daarna de
+# opslagpartitie (instellingen, wifi, zenders) terug in de nieuwe partitietabel.
+# Draait in het initramfs (busybox), vóórdat het systeem van de schijf gestart wordt.
+#
+#   radio-os-flash IMAGE SCHIJF START
+#     IMAGE   het nieuwe Radio OS-image (op de opslagpartitie)
+#     SCHIJF  de schijf met Radio OS, bijv. /dev/sda
+#     START   eerste sector (512 bytes) van de opslagpartitie
+set -eu
+
+iso=$1
+disk=$2
+start=$3
+
+fail() { echo "radio-os-flash: $*" >&2; exit 2; }
+
+volume() { dd if="$1" bs=1 skip=32808 count=8 2>/dev/null; }
+u32() { od -An -tu4 -j "$2" -N 4 "$1" | tr -d ' \n'; }
+u8() { od -An -tu1 -j "$2" -N 1 "$1" | tr -d ' \n'; }
+
+size=$(wc -c < "$iso" | tr -d ' ')
+[ "$size" -gt 0 ] || fail "leeg image"
+[ "$size" -le $((start * 512)) ] || fail "image ($size bytes) past niet voor de opslagpartitie"
+[ "$(volume "$iso")" = "RADIO-OS" ] || fail "geen Radio OS-image"
+[ "$(volume "$disk")" = "RADIO-OS" ] || fail "$disk bevat geen Radio OS"
+
+# Oude partitietabel bewaren en het slot van de opslagpartitie zoeken
+mbr=/tmp/radio-os-mbr.$$
+dd if="$disk" of="$mbr" bs=512 count=1 2>/dev/null
+old=""
+for i in 0 1 2 3; do
+    off=$((446 + 16 * i))
+    if [ "$(u32 "$mbr" $((off + 8)))" = "$start" ] && [ "$(u8 "$mbr" $((off + 4)))" != "0" ]; then
+        old=$off
+    fi
+done
+[ -n "$old" ] || fail "opslagpartitie niet gevonden in de partitietabel"
+
+# Eerste lege slot in de partitietabel van het nieuwe image (vóór het schrijven controleren).
+# Let op: bij een hybride ISO heeft partitie 1 vaak type 0 maar wél een grootte.
+new=""
+for i in 0 1 2 3; do
+    off=$((446 + 16 * i))
+    if [ "$(u8 "$iso" $((off + 4)))" = "0" ] && [ "$(u32 "$iso" $((off + 12)))" = "0" ]; then
+        new=$off
+        break
+    fi
+done
+[ -n "$new" ] || fail "geen vrij slot in de partitietabel van het nieuwe image"
+
+# Nieuw systeem schrijven (vanaf hier niet uitzetten)
+dd if="$iso" of="$disk" bs=4M conv=notrunc,fsync 2>/dev/null
+sync
+
+# Opslagpartitie terugzetten in de nieuwe tabel
+dd if="$mbr" of="$disk" bs=1 skip="$old" seek="$new" count=16 conv=notrunc,fsync 2>/dev/null
+sync
+rm -f "$mbr"
+echo "radio-os-flash: klaar"

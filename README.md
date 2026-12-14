@@ -13,14 +13,17 @@ the radio runs from the internal disk, without the stick.
 
 ![Main screen](docs/main.png)
 
-| Search | Settings | Wi-Fi |
-|---|---|---|
-| ![Search](docs/search-results.png) | ![Settings](docs/settings.png) | ![Wi-Fi](docs/wifi.png) |
+| Search | Settings | Wi-Fi | Sound |
+|---|---|---|---|
+| ![Search](docs/search-results.png) | ![Settings](docs/settings.png) | ![Wi-Fi](docs/wifi.png) | ![Sound](docs/sound.png) |
 
 ## What can the radio do?
 
 - **Listen**: tap a station. You get previous/next, play/stop and volume.
   The title of the song that is playing appears when the station sends it.
+- **Station logos** in the lists and next to the playing station, fetched from
+  [radio-browser.info](https://www.radio-browser.info/) and cached on the device.
+  Stations without a logo get their initials.
 - **Search stations** by name, or pick from *Popular in the Netherlands/Belgium*. Tap **+** to save a station.
 - **Manage stations**: change the order, delete stations or restore the default list.
 - **Sleep timer** of 15, 30, 60 or 90 minutes.
@@ -28,6 +31,12 @@ the radio runs from the internal disk, without the stick.
 - **Autoplay**: after power-on, the last station you picked starts playing right away.
 - **Reconnect**: if the stream or the Wi-Fi drops, the radio retries on its own.
 - **Wi-Fi setup** with an on-screen keyboard. A network cable works without any setup.
+- **Sound output**: under **Instellingen → Geluid** (Settings → Sound) pick the speakers,
+  headphones, HDMI or a **Bluetooth speaker** (search, pair and connect from the same screen).
+- **Battery indicator** next to the clock on laptops and tablets, with a charging symbol.
+- **Updates without wiping**: **Instellingen → Bijwerken** (Settings → Update) downloads the latest
+  release from GitHub and installs it on the next restart. Stations, Wi-Fi and Bluetooth devices are kept.
+- **Boot screen** with the Radio OS logo and a progress bar instead of text messages.
 - **Rotate the screen** in steps of 90°. Handy for tablets with a portrait screen.
 - **Controls** by touchscreen, mouse or keyboard:
   - ← → picks another station, ↑ ↓ changes the volume, space plays or stops.
@@ -43,8 +52,9 @@ the radio runs from the internal disk, without the stick.
 - Ctrl+Alt+Del, SysRq, the debug shell and suspend are disabled.
 - The root account is locked and `sudo` is not installed, so there is no emergency shell either.
 - The boot menu is hidden: the device boots straight into the radio.
-- Through polkit, the radio user may do only three things: manage Wi-Fi, shut down/reboot and install.
-  Installing is only possible from the USB stick.
+- Through polkit, the radio user may do only four things: manage Wi-Fi, shut down/reboot, install and
+  update. Installing is only possible from the USB stick; updating only on an installed radio, and only
+  with a release image from this repository (the checksum and the volume name are checked).
 - Logs are kept in memory only. The only things saved to disk are your stations, settings and
   Wi-Fi networks. The rest of the system is clean again on every boot.
 
@@ -119,6 +129,18 @@ and nothing on the internal disk is changed.
 - Wi-Fi networks and stations are saved in a separate storage partition on the disk.
 - If you boot the stick on a device without an internal disk, Radio OS creates that storage on the
   stick itself and restarts once on its own.
+- From the internal disk, Radio OS boots without first copying the whole system into memory
+  (that is only needed for slow or flaky USB sticks), so it starts faster.
+
+### 6. Updating
+
+Tap **Instellingen → Bijwerken** (Settings → Update). If there is a newer release, tap
+**Bijwerken naar vX.Y** (Update to vX.Y). The radio downloads it (about 1 GB) and asks you to restart.
+During the restart it writes the new version over the old system, shows *Radio OS wordt bijgewerkt*
+(Radio OS is being updated) on the boot screen and restarts once more. Do not turn it off during that step.
+
+> **Coming from version 1.x?** Reinstall once from a USB stick with version 2.0 or newer.
+> From 2.0 on, the installer leaves room on the disk for future versions; after that you never need the stick again.
 
 ## Building it yourself
 
@@ -177,13 +199,24 @@ power on → GRUB (hidden) → Linux + live-boot (system read-only, settings on 
          → systemd → autologin 'radio' on tty1 → session → cage → radio app (pygame) → mpv → speaker
 ```
 
+Disk layout after installing (disks of 12 GB or more):
+
+```
+| Radio OS image (~1 GB) | room for bigger future versions | storage 'persistence' from 4 GiB: stations, Wi-Fi, Bluetooth |
+```
+
+An update replaces only the first part. The update is staged on the storage partition and written
+at the next boot, from the initramfs, before the system on the disk is in use.
+
 | Folder / file | What |
 |---|---|
 | `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, power and installation (`system.py`) |
 | `live/` | Configuration for [live-build](https://live-team.pages.debian.net/live-manual/): package list, hook and system files |
-| `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot and copies the system when installing |
+| `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot, copies the system when installing and downloads updates |
+| `live/includes.chroot/usr/lib/radio-os/radio-os-flash` | Runs in the initramfs at boot: writes a downloaded update over the system and puts the storage partition back |
+| `live/includes.chroot/usr/share/plymouth/themes/radio-os/` | Boot screen (images made with `tools/make-splash.py`) |
 | `build.sh` | Builds the ISO with live-build |
-| `tools/` | Building in Docker, writing a USB stick, testing in QEMU |
+| `tools/` | Building in Docker, writing a USB stick, testing in QEMU (also an update test on an installed disk) |
 | `tests/` | Automated tests for the app |
 
 ## Known limitations

@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import pygame  # noqa: E402
 
 from radio_os import player as P  # noqa: E402
+from radio_os import stations as S  # noqa: E402
 from radio_os import system as SYS  # noqa: E402
 from radio_os import ui  # noqa: E402
 
@@ -22,6 +23,7 @@ P.shutil.which = lambda name: None  # geen echte mpv/audio in tests
 SYS.network_status = lambda: ("wifi", "Test")
 SYS.ip_address = lambda: "10.0.0.2"
 SYS.can_install = lambda: False
+S.lookup_favicon = lambda st: ""  # geen radio-browser.info in tests
 
 
 def make_app(size=(1024, 600)):

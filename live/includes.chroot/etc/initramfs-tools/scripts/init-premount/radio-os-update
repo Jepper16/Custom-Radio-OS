@@ -1,0 +1,55 @@
+#!/bin/sh
+# Radio OS bijwerken: heeft de radio een nieuwe versie klaargezet op de opslagpartitie,
+# schrijf die dan nu over het oude systeem (het systeem draait nog niet van de schijf).
+PREREQ="plymouth"
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+
+grep -qw "boot=live" /proc/cmdline || exit 0
+[ -x /bin/radio-os-flash ] || exit 0
+# shellcheck source=/dev/null
+. /scripts/functions
+
+wait_for_udev 10
+modprobe -q ext4 || true
+# de schijf kan iets later verschijnen dan udev klaar is
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -e /dev/disk/by-label/persistence ] && break
+    sleep 0.3
+done
+[ -e /dev/disk/by-label/persistence ] || exit 0
+part=$(readlink -f /dev/disk/by-label/persistence)
+name=${part##*/}
+[ -e "/sys/class/block/$name/partition" ] || exit 0
+
+mnt=/run/radio-os-update
+mkdir -p "$mnt"
+mount -t ext4 "$part" "$mnt" 2>/dev/null || exit 0
+dir="$mnt/radio-os-update"
+if [ -f "$dir/ready" ] && [ -f "$dir/radio-os.iso" ]; then
+    disk=/dev/$(basename "$(readlink -f "/sys/class/block/$name/..")")
+    start=$(cat "/sys/class/block/$name/start")
+    command -v plymouth >/dev/null && plymouth display-message --text="update" 2>/dev/null
+    log_begin_msg "Radio OS bijwerken"
+    if /bin/radio-os-flash "$dir/radio-os.iso" "$disk" "$start"; then
+        ok=1
+    else
+        ok=0
+    fi
+    log_end_msg
+    # kort logboek op de opslagpartitie (de klok kan nog niet kloppen)
+    echo "$(date -u '+%Y-%m-%d %H:%M:%S') bijwerken ok=$ok schijf=$disk start=$start" >> "$dir/log" || true
+    # altijd opruimen: een mislukte poging niet bij elke start herhalen
+    rm -f "$dir/ready" "$dir/radio-os.iso"
+    umount "$mnt"
+    sync
+    if [ "$ok" = 1 ]; then
+        sleep 1
+        reboot -f
+    fi
+    exit 0
+fi
+umount "$mnt"
+exit 0

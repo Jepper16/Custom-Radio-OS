@@ -4,11 +4,13 @@ set -e
 
 # --- gebruiker 'radio' (login-shell = de radio-sessie, geen echte shell) ---
 groups=""
-for g in audio video input render; do
+for g in audio video input render bluetooth; do
     getent group "$g" >/dev/null && groups="$groups,$g"
 done
 if ! id radio >/dev/null 2>&1; then
     useradd --create-home --shell /usr/lib/radio-os/session --groups "${groups#,}" radio
+else
+    usermod -a -G "${groups#,}" radio
 fi
 usermod -p '*' radio          # inloggen met wachtwoord kan niet
 passwd -l root                # root vergrendeld: ook geen nood-shell
@@ -24,6 +26,7 @@ echo "Europe/Amsterdam" > /etc/timezone
 
 # --- diensten ---
 systemctl enable NetworkManager.service systemd-timesyncd.service radio-os-storage.service radio-os-log.service
+systemctl enable bluetooth.service || true
 # Autologin op tty1 altijd starten (er worden geen andere consoles automatisch gemaakt)
 systemctl enable getty@tty1.service
 systemctl set-default multi-user.target
@@ -37,8 +40,32 @@ systemctl mask ctrl-alt-del.target debug-shell.service console-getty.service \
 : > /etc/issue
 : > /etc/issue.net
 
-chmod 0755 /usr/lib/radio-os/session /usr/lib/radio-os/install-to-disk /usr/lib/radio-os/radio-storage
+chmod 0755 /usr/lib/radio-os/session /usr/lib/radio-os/install-to-disk /usr/lib/radio-os/radio-storage \
+    /usr/lib/radio-os/update-system /usr/lib/radio-os/radio-os-flash \
+    /etc/initramfs-tools/hooks/radio-os /etc/initramfs-tools/scripts/init-premount/radio-os-update
 python3 -m compileall -q /usr/lib/radio-os/app || true
+
+# --- opstartscherm (plymouth) en bijwerk-script in het initramfs ---
+if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+    plymouth-set-default-theme radio-os
+fi
+if update-alternatives --list default.plymouth >/dev/null 2>&1; then
+    update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth \
+        /usr/share/plymouth/themes/radio-os/radio-os.plymouth 200
+    update-alternatives --set default.plymouth /usr/share/plymouth/themes/radio-os/radio-os.plymouth
+fi
+update-initramfs -u -k all
+for f in /boot/initrd.img-*; do
+    lsinitramfs "$f" > /tmp/radio-initrd.list
+    for want in bin/radio-os-flash scripts/init-premount/radio-os-update \
+            usr/share/plymouth/themes/radio-os/radio-os.script; do
+        if ! grep -q "$want\$" /tmp/radio-initrd.list; then
+            echo "FOUT: $want ontbreekt in $f" >&2
+            exit 1
+        fi
+    done
+done
+rm -f /tmp/radio-initrd.list
 
 # Handleidingen weg (kleinere image); licentiebestanden in /usr/share/doc blijven
 rm -rf /usr/share/man/* /usr/share/info/* || true
