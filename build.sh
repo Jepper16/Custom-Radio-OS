@@ -72,10 +72,10 @@ find "$INC/usr/lib/radio-os/app" -name '__pycache__' -prune -exec rm -rf {} +
 
 # Opstartmenu verbergen: direct doorstarten naar de radio.
 cp -a /usr/share/live/build/bootloaders config/
-find config/bootloaders -name '*.cfg' -exec sed -i -E \
+find config/bootloaders -type f -name '*.cfg' -exec sed -i -E \
     -e 's/^([[:space:]]*)timeout[[:space:]]+[0-9]+/\1timeout 1/' \
     -e 's/^([[:space:]]*)prompt[[:space:]]+1/\1prompt 0/' {} +
-find config/bootloaders -name 'grub.cfg' -exec sh -c \
+find config/bootloaders -type f -name 'grub.cfg' -exec sh -c \
     'printf "\nset timeout=0\nset timeout_style=hidden\n" >> "$1"' _ {} \;
 
 lb build 2>&1 | tee "$OUT/build.log"
