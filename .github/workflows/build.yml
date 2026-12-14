@@ -97,14 +97,16 @@ jobs:
         if: always()
         shell: bash
         run: |
+          set +o pipefail
           start=$(sfdisk -d vm/stick.img | awk -F'[=,]' '/type=83/{gsub(/ /,"",$2); print $2}')
           [ -n "$start" ] || { echo "geen opslagpartitie"; exit 0; }
           sudo mkdir -p /mnt/stick
           # VM is hard uitgezet: journal niet afspelen (noload), anders weigert ro-mount
           sudo mount -t ext4 -o loop,ro,noload,offset=$((start * 512)) vm/stick.img /mnt/stick || {
             echo "::warning title=Logboeken::kon opslagpartitie niet koppelen (start=$start)"; exit 0; }
-          sudo find /mnt/stick -maxdepth 6 | head -50
+          sudo find /mnt/stick -maxdepth 6 > files.txt || true
           {
+            echo "== bestanden"; grep -v lost+found files.txt | sed -n '1,25p'
             echo "== session.log"; sudo cat /mnt/stick/home/radio/.cache/radio-os/session.log 2>&1 | tail -n 40
             echo "== radio.log"; sudo cat /mnt/stick/home/radio/.cache/radio-os/radio.log 2>&1 | tail -n 20
             echo "== journal"; sudo grep -iE 'radio|cage|wlr|getty|login|session|python|pygame|sdl|traceback|error|fail' \

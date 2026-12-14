@@ -24,6 +24,8 @@ echo "Europe/Amsterdam" > /etc/timezone
 
 # --- diensten ---
 systemctl enable NetworkManager.service systemd-timesyncd.service radio-os-storage.service radio-os-log.service
+# Autologin op tty1 altijd starten (er worden geen andere consoles automatisch gemaakt)
+systemctl enable getty@tty1.service
 systemctl set-default multi-user.target
 
 # Geen Ctrl+Alt+Del-herstart, geen debug-shell, geen slaapstand, geen extra consoles
