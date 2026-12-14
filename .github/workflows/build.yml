@@ -2,10 +2,17 @@ name: Radio OS bouwen
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**", ".gitignore"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", ".gitignore"]
   workflow_dispatch:
+
+# een nieuwere push op dezelfde branch annuleert de oude run
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -23,9 +30,9 @@ jobs:
           pip install pygame pyflakes pytest
       - name: Lint
         run: |
-          python -m pyflakes app tests tools/check-screenshot.py live/includes.chroot/usr/lib/radio-os/radio-storage
-          shellcheck build.sh tools/*.sh live/includes.chroot/usr/lib/radio-os/session \
-            live/includes.chroot/usr/lib/radio-os/install-to-disk live/hooks/normal/*.hook.chroot
+          python -m pyflakes app tests tools/*.py live/includes.chroot/usr/lib/radio-os/radio-storage
+          shellcheck build.sh tools/*.sh live/includes.chroot/usr/lib/radio-os/{session,install-to-disk} \
+            live/hooks/normal/*.hook.chroot
       - name: Tests
         run: python -m pytest -q tests
 
@@ -61,23 +68,21 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          tools/build-in-docker.sh 2>&1 | tee out/docker.log
-      - name: ISO bewaren
-        uses: actions/upload-artifact@v4
+          if ! tools/build-in-docker.sh > out/docker.log 2>&1; then
+            msg=$(grep -v '^Get:\|^Hit:\|^Ign:' out/docker.log | tail -n 60 | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Bouwen mislukt::${msg}"
+            exit 1
+          fi
+          tail -n 5 out/docker.log
+      - uses: actions/upload-artifact@v4
         with:
           name: radio-os-iso
           path: |
             out/radio-os-amd64.iso
             out/radio-os-amd64.iso.sha256
           compression-level: 0
-      - name: Foutmelding tonen
-        if: failure()
-        run: |
-          msg=$(grep -v '^Get:\|^Hit:\|^Ign:' out/docker.log | tail -n 60 | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
-          echo "::error title=Laatste regels van build.log::${msg}"
-      - name: Bouwlog bewaren
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
           name: build-log
           path: out/*.log
@@ -96,7 +101,7 @@ jobs:
         with:
           name: radio-os-iso
           path: out
-      - name: QEMU installeren
+      - name: QEMU installeren (met KVM)
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 ovmf fdisk
@@ -112,61 +117,28 @@ jobs:
           WORK: ${{ github.workspace }}/vm
         run: |
           mkdir -p vm
-          ls -l /dev/kvm || true
           tools/run-in-qemu.sh out/radio-os-amd64.iso | tee boot.txt
       - name: Logboeken van de virtuele stick
         if: always()
-        shell: bash
-        run: |
-          set +o pipefail
-          start=$(sfdisk -d vm/stick.img | awk -F'[=,]' '/type=83/{gsub(/ /,"",$2); print $2}')
-          [ -n "$start" ] || { echo "geen opslagpartitie"; exit 0; }
-          sudo mkdir -p /mnt/stick
-          # VM is hard uitgezet: journal niet afspelen (noload), anders weigert ro-mount
-          sudo mount -t ext4 -o loop,ro,noload,offset=$((start * 512)) vm/stick.img /mnt/stick || {
-            echo "::warning title=Logboeken::kon opslagpartitie niet koppelen (start=$start)"; exit 0; }
-          sudo find /mnt/stick -maxdepth 6 > files.txt || true
-          {
-            echo "== bestanden"; grep -c . files.txt
-            echo "== session.log"; sudo cat /mnt/stick/home/rw/radio/.cache/radio-os/session.log 2>&1 | tail -n 60
-            echo "== radio.log"; sudo cat /mnt/stick/home/rw/radio/.cache/radio-os/radio.log 2>&1 | tail -n 20
-            echo "== journal"; sudo grep -iE 'radio|cage|wlr|getty|login|session|python|pygame|sdl|traceback|error|fail' \
-              /mnt/stick/home/rw/.radio-os-log/journal.txt 2>&1 | grep -v 'radio-os-log' | tail -n 80
-            if sudo test -f /mnt/stick/home/rw/radio/.cache/radio-os/screen.png; then
-              sudo cp /mnt/stick/home/rw/radio/.cache/radio-os/screen.png screen-intern-${{ matrix.firmware }}.png
-              sudo chmod 644 screen-intern-${{ matrix.firmware }}.png
-              echo "== schermafdruk binnen cage (grim)"
-              python3 tools/check-screenshot.py screen-intern-${{ matrix.firmware }}.png | sed -n '1p;$p'
-            else
-              echo "== geen schermafdruk binnen cage"
-            fi
-          } | tee logs.txt
-          # per onderdeel een aparte melding (lange meldingen worden afgekapt)
-          awk '/^== /{f=sprintf("part%02d.txt", ++n)} {print > f}' logs.txt
-          for part in part*.txt; do
-            msg=$(sed -e 's/%/%25/g' -e 's/\r//g' "$part" | cut -c1-200 | tail -n 30 | awk '{printf "%s%%0A", $0}')
-            echo "::warning title=Logboeken (${{ matrix.firmware }}) $(head -n1 "$part")::${msg}"
-          done
-          sudo umount /mnt/stick
+        run: tools/vm-logs.sh vm/stick.img ${{ matrix.firmware }}
       - name: Opslagpartitie aangemaakt?
         run: grep -q 'type=83' boot.txt
       - name: Radio-app op het scherm?
         if: always()
         run: |
-          if ! python3 tools/check-screenshot.py screen-${{ matrix.firmware }}.ppm > check.txt; then
+          python3 -c "from PIL import Image; Image.open('screen-${{ matrix.firmware }}.ppm').save('screen-${{ matrix.firmware }}.png')" || true
+          if ! python3 tools/check-screenshot.py screen-${{ matrix.firmware }}.png > check.txt; then
             msg=$(sed -e 's/%/%25/g' check.txt | awk '{printf "%s%%0A", $0}')
             echo "::error title=Schermafdruk (${{ matrix.firmware }})::${msg}"
             exit 1
           fi
           cat check.txt
-      - name: Schermafdruk bewaren
+      - uses: actions/upload-artifact@v4
         if: always()
-        run: python3 -c "from PIL import Image; Image.open('screen-${{ matrix.firmware }}.ppm').save('screen-${{ matrix.firmware }}.png')" || true
-      - if: always()
-        uses: actions/upload-artifact@v4
         with:
           name: screenshot-${{ matrix.firmware }}
           path: screen-*.png
+          if-no-files-found: ignore
 
   release:
     name: Release
@@ -210,8 +182,10 @@ jobs:
             1. Download `radio-os-amd64.iso`.
             2. Schrijf hem naar een USB-stick met balenaEtcher of Rufus (DD-modus).
             3. Start het apparaat op vanaf de stick (opstartmenu: meestal F12, F9 of Esc).
+            4. Tik op Installeren. Let op: alles op de interne schijf wordt gewist, ook Windows.
+            5. Haal de stick eruit; de computer herstart vanzelf als radio.
 
-            Zie de README voor wifi instellen en vast installeren.
+            Zie de README voor meer uitleg.
           files: |
             out/radio-os-amd64.iso
             out/radio-os-amd64.iso.sha256
