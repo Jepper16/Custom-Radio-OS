@@ -1,121 +1,125 @@
 # Radio OS
 
-Een eigen besturingssysteem dat van een Windows-pc, laptop of tablet een
-**internetradio** maakt, en verder niets. Het apparaat start meteen op in de radio-app.
-Er is geen bureaublad, geen browser, geen opdrachtregel en geen manier om iets anders te starten.
+A custom operating system that turns a Windows PC, laptop or tablet into an
+**internet radio**, and nothing else. The device boots straight into the radio app.
+There is no desktop, no browser, no command line and no way to start anything else.
 
-Radio OS draait op een sterk uitgeklede Linux (Debian 13) en vervangt Windows op het
-apparaat. De USB-stick is een **installatiestick**: je start ervan op, tikt één keer op
-Installeren en daarna draait de radio vanaf de interne schijf, zonder stick.
+Radio OS runs on a heavily stripped-down Linux (Debian 13) and replaces Windows on the
+device. The USB stick is an **installer**: boot from it, tap Install once, and from then on
+the radio runs from the internal disk, without the stick.
 
-![Hoofdscherm](docs/main.png)
+> The radio's interface is in Dutch. Button names below are given in Dutch, with the English
+> meaning in parentheses.
 
-| Zoeken | Instellingen | Wifi |
+![Main screen](docs/main.png)
+
+| Search | Settings | Wi-Fi |
 |---|---|---|
-| ![Zoeken](docs/search-results.png) | ![Instellingen](docs/settings.png) | ![Wifi](docs/wifi.png) |
+| ![Search](docs/search-results.png) | ![Settings](docs/settings.png) | ![Wi-Fi](docs/wifi.png) |
 
-## Wat kan de radio?
+## What can the radio do?
 
-- **Luisteren**: tik op een zender. Je hebt vorige/volgende, afspelen/stoppen en het volume.
-  De titel van het nummer dat speelt verschijnt als de zender die meestuurt.
-- **Zenders zoeken** op naam, of kies uit *Populair in Nederland/België*. Met **+** bewaar je een zender.
-- **Zenders beheren**: volgorde veranderen, verwijderen of de standaardlijst terugzetten.
-- **Slaaptimer** van 15, 30, 60 of 90 minuten.
-- **Scherm uit** voor 's nachts: de radio speelt door. Tik op het scherm om het weer aan te zetten.
-- **Automatisch afspelen**: na het aanzetten gaat de laatst gekozen zender meteen spelen.
-- **Herverbinden**: valt de stream of de wifi weg, dan probeert de radio het zelf opnieuw.
-- **Wifi instellen** met een schermtoetsenbord. Een netwerkkabel werkt zonder instellen.
-- **Scherm draaien** in stappen van 90°. Handig voor tablets met een staand scherm.
-- **Bediening** met aanraakscherm, muis of toetsenbord:
-  - ← → kiest een andere zender, ↑ ↓ regelt het volume, spatie speelt of stopt.
-  - Mediatoetsen en volumeknoppen werken ook.
-- **Aan/uit-knop** zet het apparaat netjes uit. Doe je het deksel van een laptop dicht, dan speelt de radio gewoon door.
+- **Listen**: tap a station. You get previous/next, play/stop and volume.
+  The title of the song that is playing appears when the station sends it.
+- **Search stations** by name, or pick from *Popular in the Netherlands/Belgium*. Tap **+** to save a station.
+- **Manage stations**: change the order, delete stations or restore the default list.
+- **Sleep timer** of 15, 30, 60 or 90 minutes.
+- **Screen off** for the night: the radio keeps playing. Tap the screen to turn it back on.
+- **Autoplay**: after power-on, the last station you picked starts playing right away.
+- **Reconnect**: if the stream or the Wi-Fi drops, the radio retries on its own.
+- **Wi-Fi setup** with an on-screen keyboard. A network cable works without any setup.
+- **Rotate the screen** in steps of 90°. Handy for tablets with a portrait screen.
+- **Controls** by touchscreen, mouse or keyboard:
+  - ← → picks another station, ↑ ↓ changes the volume, space plays or stops.
+  - Media keys and volume buttons work too.
+- **Power button** shuts the device down cleanly. Closing a laptop lid leaves the radio playing.
 
-## Wat is er dichtgetimmerd?
+## What is locked down?
 
-- Het apparaat logt automatisch in als gebruiker `radio`. Die gebruiker heeft als "shell" alleen het
-  radioprogramma ([`session`](live/includes.chroot/usr/lib/radio-os/session)). Stopt de app, dan start hij meteen opnieuw.
-- De app draait in [cage](https://github.com/cage-kiosk/cage), een kiosk-compositor die precies één
-  programma volledig scherm laat zien. Met Ctrl+Alt+F1–F12 wissel je niet naar een andere console.
-- Ctrl+Alt+Del, SysRq, de debug-shell en de slaapstand staan uit.
-- Het root-account is vergrendeld en `sudo` is niet geïnstalleerd. Ook een nood-shell zit er dus niet in.
-- Het opstartmenu is verborgen: het apparaat start direct door naar de radio.
-- Via polkit mag de radio-gebruiker alleen drie dingen: wifi beheren, uitzetten/herstarten en installeren.
-  Installeren kan alleen vanaf de USB-stick.
-- Logs staan alleen in het geheugen. Op schijf blijven alleen je zenders, instellingen en
-  wifi-netwerken bewaard. De rest van het systeem is bij elke start weer schoon.
+- The device logs in automatically as user `radio`. That user's "shell" is just the
+  radio program ([`session`](live/includes.chroot/usr/lib/radio-os/session)). If the app stops, it restarts immediately.
+- The app runs in [cage](https://github.com/cage-kiosk/cage), a kiosk compositor that shows exactly one
+  program full screen. Ctrl+Alt+F1–F12 does not switch to another console.
+- Ctrl+Alt+Del, SysRq, the debug shell and suspend are disabled.
+- The root account is locked and `sudo` is not installed, so there is no emergency shell either.
+- The boot menu is hidden: the device boots straight into the radio.
+- Through polkit, the radio user may do only three things: manage Wi-Fi, shut down/reboot and install.
+  Installing is only possible from the USB stick.
+- Logs are kept in memory only. The only things saved to disk are your stations, settings and
+  Wi-Fi networks. The rest of the system is clean again on every boot.
 
-## Aan de slag
+## Getting started
 
-### 1. De ISO ophalen
+### 1. Get the ISO
 
-Bij elke push bouwt GitHub Actions automatisch `radio-os-amd64.iso`
+GitHub Actions builds `radio-os-amd64.iso` automatically on every push
 ([workflow](.github/workflows/build.yml)):
 
-- **Actions** → laatste run → artefact **radio-os-iso**, of
-- download hem bij **Releases**. Een nieuwe release maak je door het versienummer in
-  [`VERSION`](VERSION) te verhogen en naar `main` te pushen. De workflow bouwt dan de ISO,
-  test hem en publiceert de release.
+- **Actions** → latest run → artifact **radio-os-iso**, or
+- download it from **Releases**. To make a new release, bump the version number in
+  [`VERSION`](VERSION) and push to `main`. The workflow then builds the ISO,
+  tests it and publishes the release.
 
-Zelf bouwen kan ook, zie [Zelf bouwen](#zelf-bouwen).
+You can also build it yourself, see [Building it yourself](#building-it-yourself).
 
-### 2. Een USB-stick maken (minimaal 2 GB)
+### 2. Make a USB stick (at least 2 GB)
 
-- **Windows / Mac**: gebruik [balenaEtcher](https://etcher.balena.io/) en kies de ISO en de stick.
-  Met **Rufus** kies je **DD-modus** als Rufus daarom vraagt.
+- **Windows / Mac**: use [balenaEtcher](https://etcher.balena.io/) and pick the ISO and the stick.
+  With **Rufus**, choose **DD mode** when Rufus asks.
 - **Linux**:
 
   ```bash
   sudo tools/make-usb.sh radio-os-amd64.iso /dev/sdX
   ```
 
-### 3. Opstarten vanaf de stick
+### 3. Boot from the stick
 
-1. Zet het Windows-apparaat uit en steek de stick erin.
-2. Zet het aan en druk meteen op de toets voor het opstartmenu. Die verschilt per merk:
+1. Turn the Windows device off and plug in the stick.
+2. Turn it on and immediately press the boot menu key. It depends on the brand:
    - **F12**: Dell, Lenovo, Acer
    - **F9**: HP
    - **Esc**: Asus
    - **F11**: MSI
-   - **Volume-omlaag + aan/uit**: veel tablets
-3. Kies de USB-stick.
+   - **Volume down + power**: many tablets
+3. Pick the USB stick.
 
-Lukt het niet? Kies dan in Windows **Instellingen → Systeem → Herstel → Geavanceerd opstarten → Een apparaat gebruiken**.
+Doesn't work? Then in Windows choose **Settings → System → Recovery → Advanced startup → Use a device**.
 
-Secure Boot hoeft normaal niet uit, want Radio OS gebruikt de ondertekende Debian-bootloader.
-Start het toch niet op, zet Secure Boot dan uit in het BIOS/UEFI.
+Secure Boot normally doesn't need to be turned off, because Radio OS uses the signed Debian bootloader.
+If it still won't boot, turn Secure Boot off in the BIOS/UEFI.
 
-### 4. Installeren
+### 4. Install
 
-Start je vanaf de stick op een computer met een interne schijf, dan verschijnt meteen
-**Radio OS installeren**:
+When you boot from the stick on a computer with an internal disk, the
+**Radio OS installeren** (Install Radio OS) screen appears right away:
 
-1. Tik op **Installeren op …** (de interne schijf) en bevestig met **Wissen en installeren**.
-2. Wacht tot **Installatie voltooid** verschijnt (een paar minuten).
-3. Haal de USB-stick eruit. De computer herstart dan vanzelf, nu als radio vanaf de interne schijf.
-   Start hij toch weer van de stick? Kies dan in het opstartmenu (F12 bij Dell) de interne schijf.
+1. Tap **Installeren op …** (Install on …, the internal disk) and confirm with
+   **Wissen en installeren** (Erase and install).
+2. Wait until **Installatie voltooid** (Installation complete) appears. This takes a few minutes.
+3. Remove the USB stick. The computer then restarts on its own, now as a radio running from the internal disk.
+   Does it boot from the stick again anyway? Then pick the internal disk in the boot menu (F12 on a Dell).
 
-> ⚠️ **Alles op die schijf wordt gewist, ook Windows en BitLocker.** Maak eerst een back-up van wat je wilt houden.
+> ⚠️ **Everything on that disk is erased, including Windows and BitLocker.** Back up anything you want to keep first.
 
-Wil je eerst alleen proberen? Tik dan op **Niet installeren**. De radio draait dan vanaf de stick
-en er verandert niets aan de interne schijf.
+Just want to try it first? Tap **Niet installeren** (Don't install). The radio then runs from the stick
+and nothing on the internal disk is changed.
 
-### 5. Eerste start na installatie
+### 5. First boot after installing
 
-- Kies **Instellingen → Wifi**, tik op je netwerk en typ het wachtwoord.
-- Wifi-netwerken en zenders worden opgeslagen in een aparte opslagpartitie op de schijf.
-- Start je de stick op een apparaat zonder interne schijf, dan maakt Radio OS die opslag op de
-  stick zelf en herstart het één keer vanzelf.
+- Choose **Instellingen → Wifi** (Settings → Wi-Fi), tap your network and type the password.
+- Wi-Fi networks and stations are saved in a separate storage partition on the disk.
+- If you boot the stick on a device without an internal disk, Radio OS creates that storage on the
+  stick itself and restarts once on its own.
 
-## Zelf bouwen
+## Building it yourself
 
-Je hebt Linux met Docker nodig. Op Windows kan dat met WSL2 en Docker Desktop.
+You need Linux with Docker. On Windows you can use WSL2 and Docker Desktop.
 
 ```bash
 tools/build-in-docker.sh
 ```
 
-Het resultaat komt in `out/radio-os-amd64.iso`. Gebruik je zelf Debian, dan kan het ook zonder Docker:
+The result ends up in `out/radio-os-amd64.iso`. If you run Debian yourself, you can also build without Docker:
 
 ```bash
 sudo apt install live-build debootstrap xorriso squashfs-tools isolinux syslinux-common grub-efi-amd64-bin grub-pc-bin mtools dosfstools cpio
@@ -125,7 +129,7 @@ sudo apt install live-build debootstrap xorriso squashfs-tools isolinux syslinux
 sudo ./build.sh
 ```
 
-Uitproberen in een virtuele machine:
+Try it in a virtual machine:
 
 ```bash
 tools/run-in-qemu.sh out/radio-os-amd64.iso
@@ -135,49 +139,49 @@ tools/run-in-qemu.sh out/radio-os-amd64.iso
 FIRMWARE=uefi tools/run-in-qemu.sh out/radio-os-amd64.iso
 ```
 
-De app zelf in een venster op je eigen computer draaien. Daarvoor heb je `pip install pygame` en `mpv` nodig:
+To run just the app in a window on your own computer, you need `pip install pygame` and `mpv`:
 
 ```bash
 python3 app/radio.py --windowed --size 1024x600
 ```
 
-Tests draaien:
+Run the tests:
 
 ```bash
 python3 -m pytest tests
 ```
 
-## Aanpassen
+## Customizing
 
-- **Standaardzenders**: [`app/radio_os/default_stations.json`](app/radio_os/default_stations.json).
-  Elke zender heeft een naam, een stream-URL en een korte omschrijving.
-- **Pakketten** in de image: [`live/package-lists/radio.list.chroot`](live/package-lists/radio.list.chroot).
-- **Systeeminstellingen**, zoals het dichttimmeren: [`live/hooks/normal/0100-radio-os.hook.chroot`](live/hooks/normal/0100-radio-os.hook.chroot)
-  en de bestanden onder [`live/includes.chroot/`](live/includes.chroot/).
-- **Een andere audio-uitgang** (bijvoorbeeld HDMI): zet in `session` een regel als
-  `export RADIO_MPV_EXTRA="--audio-device=…"`.
+- **Default stations**: [`app/radio_os/default_stations.json`](app/radio_os/default_stations.json).
+  Each station has a name, a stream URL and a short description.
+- **Packages** in the image: [`live/package-lists/radio.list.chroot`](live/package-lists/radio.list.chroot).
+- **System settings**, such as the lockdown: [`live/hooks/normal/0100-radio-os.hook.chroot`](live/hooks/normal/0100-radio-os.hook.chroot)
+  and the files under [`live/includes.chroot/`](live/includes.chroot/).
+- **A different audio output** (for example HDMI): add a line like
+  `export RADIO_MPV_EXTRA="--audio-device=…"` to `session`.
 
-## Hoe het in elkaar zit
+## How it fits together
 
 ```
-aan → GRUB (verborgen) → Linux + live-boot (systeem read-only, instellingen op 'persistence')
-    → systemd → autologin 'radio' op tty1 → session → cage → radio-app (pygame) → mpv → luidspreker
+power on → GRUB (hidden) → Linux + live-boot (system read-only, settings on 'persistence')
+         → systemd → autologin 'radio' on tty1 → session → cage → radio app (pygame) → mpv → speaker
 ```
 
-| Map / bestand | Wat |
+| Folder / file | What |
 |---|---|
-| `app/radio.py`, `app/radio_os/` | De radio-app: scherm (`ui.py`), speler via mpv-IPC (`player.py`), zenders en zoeken (`stations.py`), wifi, aan/uit en installatie (`system.py`) |
-| `live/` | Configuratie voor [live-build](https://live-team.pages.debian.net/live-manual/): pakketlijst, hook en systeembestanden |
-| `live/includes.chroot/usr/lib/radio-os/radio-storage` | Maakt de opslagpartitie bij de eerste start en kopieert het systeem bij installatie |
-| `build.sh` | Bouwt de ISO met live-build |
-| `tools/` | Bouwen in Docker, USB-stick schrijven, testen in QEMU |
-| `tests/` | Automatische tests voor de app |
+| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, power and installation (`system.py`) |
+| `live/` | Configuration for [live-build](https://live-team.pages.debian.net/live-manual/): package list, hook and system files |
+| `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot and copies the system when installing |
+| `build.sh` | Builds the ISO with live-build |
+| `tools/` | Building in Docker, writing a USB stick, testing in QEMU |
+| `tests/` | Automated tests for the app |
 
-## Bekende beperkingen
+## Known limitations
 
-- Alleen **64-bit x86**-apparaten (vrijwel alle Windows-pc's en -laptops). Windows-tablets met een
-  32-bits UEFI (oudere Intel Atom "Bay Trail") of met een ARM-processor (Snapdragon) worden niet ondersteund.
-- De wifi- en geluidschips moeten door Linux ondersteund worden. Alle vrij beschikbare
-  firmware zit in de image, maar bij heel exotische hardware kan geluid of wifi ontbreken.
-  Een netwerkkabel of USB-wifi en USB-geluid werken vrijwel altijd.
-- Alleen internetradio. Voor echte FM-ontvangst is extra hardware nodig, zoals een RTL-SDR-stick.
+- Only **64-bit x86** devices (nearly all Windows PCs and laptops). Windows tablets with a
+  32-bit UEFI (older Intel Atom "Bay Trail") or an ARM processor (Snapdragon) are not supported.
+- The Wi-Fi and sound chips must be supported by Linux. All freely available
+  firmware is included in the image, but very exotic hardware may lack sound or Wi-Fi.
+  A network cable, or USB Wi-Fi and USB sound, almost always work.
+- Internet radio only. Real FM reception needs extra hardware, such as an RTL-SDR stick.
