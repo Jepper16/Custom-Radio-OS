@@ -321,7 +321,7 @@ def test_alarm_screen_and_firing(monkeypatch):
     scr.rows()[1]["step"][1]()         # uur +1  -> 08:00
     scr.rows()[2]["step"][0]()         # min -5  -> 07:55
     scr.rows()[5]["step"][1]()         # volume 50
-    cfg = app.lib.state["alarm"]
+    cfg = app.lib.state["alarms"][0]
     assert cfg["on"] and (cfg["hour"], cfg["minute"], cfg["volume"]) == (7, 55, 50)
     assert app.alarm_next is not None
     for _ in range(3):
@@ -639,16 +639,213 @@ def test_settings_survive_restart():
     """Alle instellingen moeten na een herstart terugkomen (niet alleen de oude sleutels)."""
     app = make_app()
     st = app.lib.state
-    st.update({"alarm": {"on": True, "hour": 6, "minute": 45, "days": "all", "volume": 30},
+    st.update({"alarms": [{"on": True, "hour": 6, "minute": 45, "days": "all", "volume": 30}], "night": 23,
                "weather": {"name": "Gent", "detail": "Vlaanderen, België", "lat": 51.05, "lon": 3.72},
                "output": {"sonos": "RINCON_X", "name": "Keuken"}, "news": "vrt", "idle_clock": 15,
                "scroll_invert": True})
     app.lib.save_state()
     again = S.Library().state
-    for key in ("alarm", "weather", "output", "news", "idle_clock", "scroll_invert"):
+    for key in ("alarms", "night", "weather", "output", "news", "idle_clock", "scroll_invert"):
         assert again[key] == st[key], key
-    again.update({"alarm": None, "weather": None, "output": None, "news": "nos", "idle_clock": 5,
+    again.update({"alarms": None, "night": 0, "weather": None, "output": None, "news": "nos", "idle_clock": 5,
                   "scroll_invert": False})
     lib = S.Library()
     lib.state = again
     lib.save_state()
+
+
+def test_old_alarm_becomes_first_of_list():
+    from radio_os import alarm as AL
+    st = {"alarm": {"on": True, "hour": 6, "minute": 30, "days": "weekdays"}, "alarms": None}
+    items = AL.alarms(st)
+    assert len(items) == 1 and (items[0]["hour"], items[0]["minute"]) == (6, 30)
+    AL.save(st, items + [AL.normalize({"on": True, "hour": 9, "days": "weekend"})])
+    assert st["alarm"] is None and len(AL.alarms(st)) == 2
+
+
+def test_multiple_alarms_and_skip():
+    import datetime as dt
+    from radio_os import alarm as AL
+    st = {"alarms": [{"on": True, "hour": 7, "minute": 0, "days": "weekdays"},
+                     {"on": True, "hour": 9, "minute": 30, "days": "weekend"},
+                     {"on": False, "hour": 5, "minute": 0, "days": "all"}]}
+    fri = dt.datetime(2026, 12, 18, 8, 0)            # vrijdag
+    assert AL.next_alarm(st, fri) == (dt.datetime(2026, 12, 19, 9, 30), 1)
+    thu = dt.datetime(2026, 12, 17, 22, 0)           # donderdagavond: morgen vrij
+    t, i = AL.next_alarm(st, thu)
+    assert (t, i) == (dt.datetime(2026, 12, 18, 7, 0), 0)
+    items = AL.alarms(st)
+    AL.skip_next(items[0], thu)
+    AL.save(st, items)
+    assert AL.skipped(AL.alarms(st)[0], thu) == dt.date(2026, 12, 18)
+    assert AL.next_alarm(st, thu) == (dt.datetime(2026, 12, 19, 9, 30), 1)
+    # maandag gaat hij gewoon weer
+    assert AL.next_time(AL.alarms(st)[0], dt.datetime(2026, 12, 18, 12, 0)) == dt.datetime(2026, 12, 21, 7, 0)
+    assert "2 wekkers aan" in AL.overview(st, thu) and "overgeslagen" in AL.overview(st, thu)
+    assert AL.overview({"alarms": []}, thu) == "Uit"
+
+
+def test_alarm_list_screen(monkeypatch):
+    app = make_app()
+    app.lib.state["alarms"] = None
+    app.lib.state["alarm"] = None
+    scr = ui.AlarmListScreen(app)
+    app.push(scr)
+    app.step()
+    [row] = scr.rows()
+    assert row["label"] == "Wekker toevoegen"
+    row["action"]()                                   # eerste wekker, opent meteen
+    assert isinstance(app.screen, ui.AlarmScreen)
+    app.pop()
+    add = [r for r in scr.rows() if r["label"] == "Wekker toevoegen"][0]
+    add["action"]()                                   # tweede wekker, twee uur later
+    app.pop()
+    items = app.lib.state["alarms"]
+    assert len(items) == 2 and items[1]["hour"] == (items[0]["hour"] + 2) % 24
+    assert app.alarm_next is not None
+    rows = scr.rows()
+    assert rows[0]["label"] == "Volgende wekker overslaan"
+    first = app.alarm_next
+    rows[0]["action"]()
+    assert scr.rows()[0]["label"] == "Toch wekken" and app.alarm_next != first
+    scr.rows()[0]["action"]()
+    assert app.alarm_next == first
+    # de tweede wekker testen en verwijderen
+    edit = ui.AlarmScreen(app, 1)
+    app.push(edit)
+    test_row = [r for r in edit.rows() if r["label"] == "Nu testen"][0]
+    test_row["action"]()
+    assert app.dialog is not None and app.alarm_fired == 1
+    app.dialog = None
+    app.player.stop()
+    app.push(edit)
+    [r for r in edit.rows() if r["label"] == "Wekker verwijderen"][0]["action"]()
+    app.dialog.buttons[-1].action()
+    app.dialog = None
+    assert len(app.lib.state["alarms"]) == 1
+    app.lib.state["alarms"] = None
+    app.lib.save_state()
+
+
+def test_sleep_timer_fades_out():
+    app = make_app()
+    app.play_station(app.lib.stations[0])
+    app.set_volume(60)
+    app.cycle_sleep()                                 # 15 minuten
+    app.sleep_until = time.monotonic() + 30           # halverwege de laatste minuut
+    app.step()
+    assert app.sleep_fade_from == 60 and 25 <= app.player.volume <= 31
+    app.sleep_until = time.monotonic() - 1
+    app.step()
+    assert app.player.want_url is None and app.player.volume == 60 and app.sleep_until is None
+    assert app.lib.state["volume"] == 60
+
+
+def test_night_mode(monkeypatch):
+    import datetime as dt
+
+    class Night(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime(2026, 12, 18, 23, 30)
+
+    app = make_app()
+    app.set_volume(70)
+    app.lib.state["night"] = 22
+    monkeypatch.setattr(ui.datetime, "datetime", Night)
+    app.step()
+    assert app.night and app.player.volume == ui.NIGHT_MAX_VOLUME
+    app.set_volume(90)
+    assert app.player.volume == ui.NIGHT_MAX_VOLUME
+    # het scherm wordt warmer en donkerder
+    px = app.canvas.get_at((app.w // 2, app.h - 5))
+    assert px[0] >= px[2]
+    settings = ui.SettingsScreen(app)
+    settings.next_night()                              # 23:00
+    assert app.night
+    settings.next_night()                              # 00:00 -> om 23:30 nog geen nacht
+    assert not app.night
+    settings.next_night()                              # uit
+    assert app.lib.state["night"] == 0 and not app.night
+
+
+def test_touchscreen_fingers():
+    app = make_app()
+    dw, dh = app.display.get_size()
+    b = app.screen.nav[-1].rect                        # Instellingen
+    x, y = b.centerx / dw, b.centery / dh
+    pygame.event.post(pygame.event.Event(pygame.FINGERDOWN, finger_id=3, touch_id=1, x=x, y=y, dx=0, dy=0))
+    pygame.event.post(pygame.event.Event(pygame.FINGERDOWN, finger_id=4, touch_id=1, x=0.1, y=0.1, dx=0, dy=0))
+    # een nep-muisklik die SDL van dezelfde aanraking maakt, mag niet nog eens tellen
+    pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(5, 5), button=1, touch=True))
+    pygame.event.post(pygame.event.Event(pygame.FINGERUP, finger_id=4, touch_id=1, x=0.1, y=0.1, dx=0, dy=0))
+    pygame.event.post(pygame.event.Event(pygame.FINGERUP, finger_id=3, touch_id=1, x=x, y=y, dx=0, dy=0))
+    app.step()
+    assert isinstance(app.screen, ui.SettingsScreen) and app.touch_count == 1 and app.finger is None
+    # vegen met een vinger scrollt de lijst
+    lst = app.screen.list
+    lx, ly = lst.rect.centerx / dw, lst.rect.centery / dh
+    pygame.event.post(pygame.event.Event(pygame.FINGERDOWN, finger_id=7, touch_id=1, x=lx, y=ly, dx=0, dy=0))
+    for i in range(1, 6):
+        pygame.event.post(pygame.event.Event(pygame.FINGERMOTION, finger_id=7, touch_id=1, x=lx,
+                                             y=ly - i * 0.05, dx=0, dy=-0.05))
+    pygame.event.post(pygame.event.Event(pygame.FINGERUP, finger_id=7, touch_id=1, x=lx, y=ly - 0.25, dx=0, dy=0))
+    app.step()
+    assert isinstance(app.screen, ui.SettingsScreen) and lst.offset > 0
+    inp = ui.InputScreen(app)
+    app.push(inp)
+    app.step()
+    assert "werkt" in inp.rows()[0]["sub"]
+
+
+def test_input_devices(tmp_path):
+    f = tmp_path / "devices"
+    f.write_text("""I: Bus=0019 Vendor=0000 Product=0001 Version=0000
+N: Name="Power Button"
+H: Handlers=kbd event0
+B: PROP=0
+B: EV=3
+B: KEY=10000000000000 0
+
+I: Bus=0018 Vendor=04f3 Product=2a1c Version=0100
+N: Name="ELAN2514:00 04F3:2A1C"
+H: Handlers=mouse1 event5
+B: PROP=2
+B: EV=1b
+B: KEY=400 0 0 0 0 0
+B: ABS=3273800000000003
+
+I: Bus=0018 Vendor=06cb Product=ce26 Version=0100
+N: Name="DELL0A21:00 06CB:CE26 Touchpad"
+H: Handlers=mouse2 event7
+B: PROP=5
+B: EV=1b
+B: KEY=e520 10000 0 0 0 0
+B: ABS=2e0800000000003
+
+I: Bus=0011 Vendor=0001 Product=0001 Version=ab83
+N: Name="AT Translated Set 2 keyboard"
+H: Handlers=sysrq kbd leds event3
+B: PROP=0
+B: EV=120013
+B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
+""")
+    devs = SYS.input_devices(str(f))
+    assert [d["kind"] for d in devs] == ["touchscreen", "touchpad", "toetsenbord"]
+    assert devs[0]["name"].startswith("ELAN")
+    assert SYS.input_devices(str(tmp_path / "nope")) == []
+
+
+def test_home_favorites():
+    app = make_app()
+    home = ui.HomeScreen(app)
+    app.push(home)
+    app.step()
+    assert len(home.fav_tiles) == min(ui.FAVORITES, len(app.lib.stations))
+    rect, st = home.fav_tiles[1]
+    tap(app, rect.center)
+    assert app.current_url == st["url"] and isinstance(app.screen, ui.HomeScreen)
+    tap(app, rect.center)                              # nog een keer: stoppen
+    assert app.player.want_url is None
+    for rect, _ in home.fav_tiles:
+        assert not rect.colliderect(home.mini) and not rect.colliderect(home.news_rect)

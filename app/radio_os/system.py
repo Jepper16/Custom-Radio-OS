@@ -427,6 +427,70 @@ def battery(base=None):
     return {"percent": round(sum(caps) / len(caps)), "charging": charging, "plugged": plugged}
 
 
+INPUT_DEVICES = "/proc/bus/input/devices"
+ABS_MT_POSITION_X = 0x35
+
+
+def _bits(words):
+    """'B: ABS=3 0' -> verzameling bitnummers (woorden van 64 bit, hoogste eerst)."""
+    out = set()
+    for n, word in enumerate(reversed(words.split())):
+        try:
+            v = int(word, 16)
+        except ValueError:
+            continue
+        for b in range(64):
+            if v >> b & 1:
+                out.add(n * 64 + b)
+    return out
+
+
+def input_devices(path=INPUT_DEVICES):
+    """Invoerapparaten die de kernel ziet: [{'name', 'kind'}]. kind is 'touchscreen', 'pen',
+    'touchpad', 'muis' of 'toetsenbord'; knoppen zoals de aan/uit-knop worden overgeslagen."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            blocks = f.read().split("\n\n")
+    except OSError:
+        return []
+    found = []
+    for block in blocks:
+        info = {}
+        for line in block.splitlines():
+            if line.startswith("N: Name="):
+                info["name"] = line[8:].strip().strip('"')
+            elif line.startswith("H: Handlers="):
+                info["handlers"] = line[12:].split()
+            elif line.startswith("B: "):
+                key, _, val = line[3:].partition("=")
+                info[key] = val
+        if "name" not in info:
+            continue
+        try:
+            prop = int(info.get("PROP", "0").split()[-1] or "0", 16)
+            ev = int(info.get("EV", "0") or "0", 16)
+        except ValueError:
+            prop, ev = 0, 0
+        absb = _bits(info.get("ABS", ""))
+        keys = _bits(info.get("KEY", ""))
+        name = info["name"]
+        low = name.lower()
+        handlers = info.get("handlers", [])
+        kind = None
+        if ev & 0x8 and absb:
+            if prop & 0x2 or (ABS_MT_POSITION_X in absb and not prop & 0x1 and "touch" in low):
+                kind = "pen" if any(w in low for w in ("pen", "stylus")) else "touchscreen"
+            elif prop & 0x1 or "touchpad" in low:
+                kind = "touchpad"
+        if not kind and ev & 0x4 and any(h.startswith("mouse") for h in handlers):
+            kind = "muis"
+        if not kind and "kbd" in handlers and len(keys) >= 30:
+            kind = "toetsenbord"
+        if kind:
+            found.append({"name": name, "kind": kind})
+    return found
+
+
 def poweroff():
     _run(["systemctl", "poweroff"], timeout=10)
 

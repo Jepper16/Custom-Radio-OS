@@ -20,7 +20,9 @@ DEFAULT_STATE = {
     "autoplay": True,
     "scroll_invert": False,
     # Let op: alleen sleutels die hier staan worden na een herstart weer ingelezen.
-    "alarm": None,          # wekker (zie alarm.py)
+    "alarm": None,          # wekker van vóór 3.2 (wordt de eerste uit 'alarms')
+    "alarms": None,         # wekkers (zie alarm.py)
+    "night": 0,             # nachtmodus: 0 = uit, anders het beginuur (tot 7:00)
     "weather": None,        # plaats voor het weer: {'name', 'detail', 'lat', 'lon'}
     "output": None,         # gekozen Sonos-groep: {'sonos', 'name'}
     "start": "radio",       # startscherm: 'radio' of 'home'

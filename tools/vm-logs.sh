@@ -18,6 +18,7 @@ trap 'sudo umount "$MNT"' EXIT
 {
   echo "== session.log"; sudo tail -n 60 "$HOME_RW/session.log" 2>&1
   echo "== radio.log"; sudo tail -n 20 "$HOME_RW/radio.log" 2>&1
+  echo "== aanraakscherm"; sudo grep -hE 'invoer:|aanraking' "$HOME_RW/radio.log" 2>&1
   echo "== journal"
   sudo grep -iE 'radio|cage|wlr|getty|login|session|python|pygame|sdl|polkit|traceback|error|fail' \
     "$MNT/home/rw/.radio-os-log/journal.txt" 2>&1 | grep -v 'radio-os-log' | tail -n 80

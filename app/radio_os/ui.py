@@ -36,6 +36,20 @@ BAD = (235, 87, 87)
 
 SLEEP_STEPS = [0, 15, 30, 60, 90]
 IDLE_STEPS = [0, 2, 5, 15]   # minuten tot het klokscherm verschijnt (0 = nooit)
+NIGHT_STEPS = [0, 22, 23, 24]  # nachtmodus: beginuur (24 = middernacht), 0 = uit
+NIGHT_END = 7
+NIGHT_MAX_VOLUME = 30
+NIGHT_TINT = (175, 140, 105)  # scherm donkerder en warmer (vermenigvuldigd met elke kleur)
+SLEEP_FADE_S = 60             # slaaptimer: in de laatste minuut wordt het geluid langzaam zachter
+FAVORITES = 4                 # zoveel zenders als grote knoppen op het thuisscherm
+INPUT_KINDS = {"touchscreen": "Aanraakscherm", "pen": "Pen", "touchpad": "Touchpad", "muis": "Muis",
+               "toetsenbord": "Toetsenbord"}
+
+
+def night_text(start):
+    if not start:
+        return "Uit"
+    return f"{start % 24:02d}:00–{NIGHT_END:02d}:00 · scherm gedimd en warmer, volume max {NIGHT_MAX_VOLUME}%"
 
 
 def idle_text(mins):
@@ -555,10 +569,9 @@ class MainScreen(Screen):
         left = clock.x
         if app.battery:
             left = draw_battery(surf, app, app.battery, clock.x - u * 2, app.bar_h // 2)
-        cfg = A.config(app.lib.state)
         show_out = self.show_output()
-        if cfg["on"]:
-            alarm = f"Wekker {A.time_text(cfg)}"
+        alarm = app.alarm_label()
+        if alarm:
             aw = app.fonts.get(app.fs_small).size(alarm)[0]
             # in een smal (staand) scherm gaat de luidsprekerknop voor
             if not show_out or (left - u * 3 - aw) - self.weather_rect.right > u * 30:
@@ -643,17 +656,26 @@ class HomeScreen(Screen):
         self.landscape = w >= h * 1.1
         mini_h = int(app.bar_h * 1.35)
         self.mini = pygame.Rect(u * 2, h - mini_h - u * 2, w - u * 4, mini_h)
+        # favorieten: de eerste zenders uit de lijst als grote knoppen boven de minispeler
+        self.favorites = list(app.lib.stations[:FAVORITES])
+        fav_h = int(app.bar_h * 1.05) if self.favorites else 0
+        self.fav_rect = pygame.Rect(u * 2, self.mini.y - fav_h - u * 1.5, w - u * 4, fav_h)
+        bottom = self.fav_rect.y if self.favorites else self.mini.y
+        n = len(self.favorites)
+        tw = (self.fav_rect.w - u * 1.5 * (n - 1)) / n if n else 0
+        self.fav_tiles = [(pygame.Rect(int(self.fav_rect.x + i * (tw + u * 1.5)), self.fav_rect.y, int(tw), fav_h), st)
+                          for i, st in enumerate(self.favorites)]
         top = u * 2
         if self.landscape:
             lw = int(w * 0.56)
             self.clock_rect = pygame.Rect(u * 3, top, lw - u * 4, int(h * 0.36))
-            self.news_rect = pygame.Rect(u * 2, self.clock_rect.bottom, lw - u * 3, self.mini.y - self.clock_rect.bottom - u * 2)
-            self.wx_rect = pygame.Rect(lw + u, top, w - lw - u * 3, self.mini.y - top - u * 2)
+            self.news_rect = pygame.Rect(u * 2, self.clock_rect.bottom, lw - u * 3, bottom - self.clock_rect.bottom - u * 2)
+            self.wx_rect = pygame.Rect(lw + u, top, w - lw - u * 3, bottom - top - u * 2)
         else:
             self.clock_rect = pygame.Rect(u * 3, top, w - u * 6, int(h * 0.23))
             self.wx_rect = pygame.Rect(u * 2, self.clock_rect.bottom, w - u * 4, int(h * 0.34))
             self.news_rect = pygame.Rect(u * 2, self.wx_rect.bottom + u * 2, w - u * 4,
-                                         self.mini.y - self.wx_rect.bottom - u * 4)
+                                         bottom - self.wx_rect.bottom - u * 4)
         m = self.mini
         b = m.h - u * 2
         rw = int(b * (2.6 if self.landscape else 1.8))
@@ -677,6 +699,13 @@ class HomeScreen(Screen):
                 app.dialog = Dialog(app, item["title"], item["summary"] or "Geen samenvatting.",
                                     [("Sluiten", None, "accent")])
                 return True
+        for rect, st in self.fav_tiles:
+            if rect.collidepoint(pos):
+                if app.current_url == st["url"] and app.player.want_url:
+                    app.player.stop()
+                else:
+                    app.play_station(st)
+                return True
         if self.mini.collidepoint(pos):
             app.pop()
             return True
@@ -699,9 +728,8 @@ class HomeScreen(Screen):
         date = f"{W.DAYS_LONG[today.weekday()]} {today.day} {W.MONTHS_LONG[today.month - 1]}"
         r = blit_text(surf, app.fonts, date, app.fs_large, MUTED, (c.x + u * 0.5, r.bottom))
         info = []
-        cfg = A.config(app.lib.state)
-        if cfg["on"]:
-            info.append(f"Wekker {A.time_text(cfg)}")
+        if app.alarm_label():
+            info.append(app.alarm_label())
         if app.battery:
             info.append(f"Accu {app.battery['percent']}%")
         if app.net[0] not in ("wifi", "ethernet"):
@@ -711,7 +739,38 @@ class HomeScreen(Screen):
                       BAD if "Geen netwerk" in info else MUTED, (c.x + u * 0.5, r.bottom + u))
         self.draw_weather(surf)
         self.draw_news(surf)
+        self.draw_favorites(surf)
         self.draw_mini(surf)
+
+    def tick(self):
+        if self.app.lib.stations[:FAVORITES] != self.favorites:
+            self.layout(self.app.w, self.app.h)
+
+    def draw_favorites(self, surf):
+        app = self.app
+        u = app.u
+        for rect, st in self.fav_tiles:
+            playing = app.current_url == st["url"] and app.player.want_url
+            down = app.pressed(rect) and not app.dragging
+            pygame.draw.rect(surf, PANEL_HI if (down or playing) else PANEL, rect, border_radius=int(u * 1.6))
+            if playing:
+                pygame.draw.rect(surf, ACCENT, rect, max(2, u // 3), border_radius=int(u * 1.6))
+            col = ACCENT if playing else TEXT
+            lr = pygame.Rect(rect.x + u, rect.y + u, rect.h - u * 2, rect.h - u * 2)
+            if rect.w >= lr.w * 3.2:
+                draw_logo(surf, app, st, lr)
+                x = lr.right + u * 1.5
+            else:
+                x = rect.x + u * 1.5  # smalle knop (staand scherm): alleen de naam
+            maxw = rect.right - x - u * 1.5
+            if app.fonts.get(app.fs_normal, True).size(st["name"])[0] <= maxw:
+                blit_text(surf, app.fonts, st["name"], app.fs_normal, col, (x, rect.centery), "midleft", bold=True)
+            else:
+                lines = wrap(app.fonts.get(app.fs_small, True), st["name"], maxw, 2)
+                lh = app.fs_small * 1.2
+                y = rect.centery - lh * len(lines) / 2
+                for i, line in enumerate(lines):
+                    blit_text(surf, app.fonts, line, app.fs_small, col, (x, y + i * lh), bold=True, max_w=maxw)
 
     def draw_weather(self, surf):
         app = self.app
@@ -847,9 +906,8 @@ class ClockScreen(Screen):
             now = app.current_name + (f" – {app.player.title}" if app.player.title else "")
             blit_text(surf, app.fonts, now, app.fs_normal, dim, (app.w // 2, r.bottom + u * 3), "midtop",
                       max_w=app.w - u * 8)
-        cfg = A.config(app.lib.state)
-        if cfg["on"]:
-            blit_text(surf, app.fonts, f"Wekker {A.time_text(cfg)}", app.fs_small, dim,
+        if app.alarm_label():
+            blit_text(surf, app.fonts, app.alarm_label(), app.fs_small, dim,
                       (app.w // 2, app.h - u * 4), "midbottom")
 
     def tap(self, pos):
@@ -1082,6 +1140,7 @@ class SettingsScreen(MenuScreen):
         self.install_ok = False
         app.run_bg(SYS.can_install, lambda res, err: setattr(self, "install_ok", bool(res)))
         self.bright = SYS.brightness_percent()
+        self.devices = SYS.input_devices()
 
     def change_brightness(self, d):
         if self.bright is None:
@@ -1118,8 +1177,9 @@ class SettingsScreen(MenuScreen):
              "action": self.next_news},
             {"label": "Klokscherm bij niets doen", "sub": idle_text(app.lib.state.get("idle_clock", 5)),
              "action": self.next_idle},
-            {"label": "Wekker", "sub": A.summary(A.config(app.lib.state)),
-             "action": lambda: app.push(AlarmScreen(app))},
+            {"label": "Nachtmodus", "sub": night_text(app.lib.state.get("night", 0)), "action": self.next_night},
+            {"label": "Wekkers", "sub": A.overview(app.lib.state, datetime.datetime.now()),
+             "action": lambda: app.push(AlarmListScreen(app))},
             {"label": "Eerder gespeeld", "sub": f"De laatste {len(app.history)} nummers" if app.history
              else "Nummers die je hebt gehoord", "action": lambda: app.push(HistoryScreen(app))},
             {"label": "Zenders beheren", "sub": f"{len(app.lib.stations)} zenders · volgorde en verwijderen",
@@ -1132,6 +1192,7 @@ class SettingsScreen(MenuScreen):
             {"label": "Scrollrichting",
              "sub": "Omgedraaid" if app.lib.state.get("scroll_invert") else "Normaal · touchpad zoals op Windows",
              "action": self.toggle_scroll},
+            {"label": "Aanraakscherm en invoer", "sub": self.touch_text(), "action": lambda: app.push(InputScreen(app))},
         ]
         rows.append({"label": "Bijwerken", "sub": f"Radio OS {VERSION} · zoeken naar een nieuwe versie",
                      "action": lambda: app.push(UpdateScreen(app))})
@@ -1160,6 +1221,21 @@ class SettingsScreen(MenuScreen):
         self.app.lib.save_state()
         self.app.refresh_news()
 
+    def touch_text(self):
+        touch = [d for d in self.devices if d["kind"] == "touchscreen"]
+        if not touch:
+            return "Geen aanraakscherm gevonden · tik voor details"
+        if self.app.touch_count:
+            return f"{touch[0]['name']} · werkt"
+        return f"Gevonden: {touch[0]['name']}"
+
+    def next_night(self):
+        st = self.app.lib.state
+        cur = st.get("night", 0)
+        st["night"] = NIGHT_STEPS[(NIGHT_STEPS.index(cur) + 1) % len(NIGHT_STEPS)] if cur in NIGHT_STEPS else 0
+        self.app.lib.save_state()
+        self.app.night_tick(force=True)
+
     def next_idle(self):
         st = self.app.lib.state
         cur = st.get("idle_clock", 5)
@@ -1177,16 +1253,96 @@ class SettingsScreen(MenuScreen):
         self.app.lib.save_state()
 
 
+class AlarmListScreen(MenuScreen):
+    """Alle wekkers, met 'volgende overslaan' (vrije dag) en 'wekker toevoegen'."""
+    title = "Wekkers"
+
+    def rows(self):
+        app = self.app
+        now = datetime.datetime.now()
+        items = A.alarms(app.lib.state)
+        rows = []
+        t, idx = A.next_alarm(app.lib.state, now)
+        skipped = [(i, a) for i, a in enumerate(items) if A.skipped(a, now)]
+        if skipped:
+            i, a = skipped[0]
+            rows.append({"label": "Toch wekken", "style": "accent",
+                         "sub": f"{A.time_text(a)} {A.day_text(A.skipped(a, now), now)} wordt overgeslagen"
+                                " · tik om dat terug te draaien", "action": self.unskip_all})
+        elif t:
+            rows.append({"label": "Volgende wekker overslaan",
+                         "sub": f"Vrij? Dan gaat {A.day_text(t.date(), now)} {t:%H:%M} niet af",
+                         "action": lambda: self.skip(idx)})
+        for i, a in enumerate(items):
+            nxt = A.next_time(a, now)
+            if not a["on"]:
+                sub = "Uit"
+            elif A.skipped(a, now):
+                sub = f"{A.DAYS[a['days']][0]} · {A.day_text(A.skipped(a, now), now)} overgeslagen"
+            else:
+                sub = f"{A.DAYS[a['days']][0]} · " + (A.until_text(nxt, now) if nxt else "")
+            rows.append({"label": f"Wekker {A.time_text(a)}", "sub": sub, "style": "accent" if a["on"] else None,
+                         "action": lambda i=i: app.push(AlarmScreen(app, i))})
+        if len(items) < A.MAX_ALARMS:
+            rows.append({"label": "Wekker toevoegen", "sub": "Bijvoorbeeld een latere tijd voor het weekend",
+                         "action": self.add})
+        return rows
+
+    def skip(self, i):
+        app = self.app
+        items = A.alarms(app.lib.state)
+        if i is None or i >= len(items):
+            return
+        A.skip_next(items[i], datetime.datetime.now())
+        A.save(app.lib.state, items)
+        app.lib.save_state()
+        app.alarm_changed()
+
+    def unskip_all(self):
+        app = self.app
+        items = A.alarms(app.lib.state)
+        for a in items:
+            a["skip"] = None
+        A.save(app.lib.state, items)
+        app.lib.save_state()
+        app.alarm_changed()
+
+    def add(self):
+        app = self.app
+        items = A.alarms(app.lib.state)
+        new = A.normalize({"on": True})
+        if items:
+            last = items[-1]
+            new.update(hour=(last["hour"] + 2) % 24, minute=last["minute"], url=last["url"],
+                       name=last["name"], volume=last["volume"])
+            if last["days"] == "weekdays":
+                new["days"] = "weekend"
+        items.append(new)
+        A.save(app.lib.state, items)
+        app.lib.save_state()
+        app.alarm_changed()
+        app.push(AlarmScreen(app, len(items) - 1))
+
+
 class AlarmScreen(MenuScreen):
     title = "Wekker"
 
+    def __init__(self, app, index=0):
+        self.index = index
+        super().__init__(app)
+
     def cfg(self):
-        return A.config(self.app.lib.state)
+        items = A.alarms(self.app.lib.state)
+        return items[self.index] if self.index < len(items) else A.normalize(None)
 
     def change(self, **kw):
-        cfg = self.cfg()
-        cfg.update(kw)
-        self.app.lib.state["alarm"] = cfg
+        items = A.alarms(self.app.lib.state)
+        while len(items) <= self.index:
+            items.append(A.normalize(None))
+        items[self.index].update(kw)
+        if set(kw) & {"hour", "minute", "days", "on"}:
+            items[self.index]["skip"] = None  # andere tijd of dag: eenmalig overslaan vervalt
+        A.save(self.app.lib.state, items)
         self.app.lib.save_state()
         self.app.alarm_changed()
 
@@ -1204,14 +1360,33 @@ class AlarmScreen(MenuScreen):
             return {"url": cfg["url"], "name": cfg["name"] or "Radio"}
         return self.app.alarm_default_station()
 
+    def toggle_skip(self):
+        now = datetime.datetime.now()
+        cfg = self.cfg()
+        if A.skipped(cfg, now):
+            self.change(skip=None)
+        else:
+            self.change(skip=A.skip_next(dict(cfg), now)["skip"])
+
+    def delete(self):
+        app = self.app
+        items = A.alarms(app.lib.state)
+        if self.index < len(items):
+            del items[self.index]
+        A.save(app.lib.state, items)
+        app.lib.save_state()
+        app.alarm_changed()
+        app.pop()
+
     def rows(self):
         app = self.app
         cfg = self.cfg()
         st = self.station(cfg)
         on = cfg["on"]
-        nxt = A.next_time(cfg, datetime.datetime.now())
-        status = f"Gaat {A.until_text(nxt, datetime.datetime.now())}" if nxt else "Tik om de wekker aan te zetten"
-        return [
+        now = datetime.datetime.now()
+        nxt = A.next_time(cfg, now)
+        status = f"Gaat {A.until_text(nxt, now)}" if nxt else "Tik om de wekker aan te zetten"
+        rows = [
             {"label": "Wekker aan" if on else "Wekker uit", "sub": status, "style": "accent" if on else None,
              "action": lambda: self.change(on=not on)},
             {"label": f"Tijd: {A.time_text(cfg)}", "sub": "Uur", "step": (lambda: self.shift(-60),
@@ -1224,8 +1399,26 @@ class AlarmScreen(MenuScreen):
             {"label": "Volume", "sub": f"{cfg['volume']}% · loopt in een minuut rustig op",
              "step": (lambda: self.change(volume=max(10, cfg["volume"] - 10)),
                       lambda: self.change(volume=min(100, cfg["volume"] + 10)))},
-            {"label": "Nu testen", "sub": "Laat de wekker meteen afgaan", "action": app.fire_alarm},
         ]
+        if on:
+            skip = A.skipped(cfg, now)
+            plain = A.next_time(cfg, now, skipping=False)
+            if skip:
+                rows.append({"label": "Eenmalig overgeslagen", "style": "accent",
+                             "sub": f"{A.day_text(skip, now).capitalize()} gaat hij niet af · tik om toch te wekken",
+                             "action": self.toggle_skip})
+            elif plain:
+                rows.append({"label": "Eenmalig overslaan",
+                             "sub": f"Vrij? Dan gaat hij {A.day_text(plain.date(), now)} niet af",
+                             "action": self.toggle_skip})
+        rows += [
+            {"label": "Nu testen", "sub": "Laat de wekker meteen afgaan",
+             "action": lambda: app.fire_alarm(self.index)},
+            {"label": "Wekker verwijderen", "style": "danger", "action": lambda: app.confirm(
+                "Wekker verwijderen?", f"De wekker van {A.time_text(cfg)} wordt verwijderd.", "Verwijderen",
+                self.delete)},
+        ]
+        return rows
 
 
 class WeatherScreen(MenuScreen):
@@ -1308,6 +1501,30 @@ class StationPickScreen(MenuScreen):
     def tap_row(self, i, row, pos, rect):
         self.app.pop()
         self.on_pick(row["station"])
+
+
+class InputScreen(MenuScreen):
+    """Welke invoer ziet het systeem, en komen aanrakingen bij de app aan? Handig bij problemen."""
+    title = "Aanraakscherm en invoer"
+
+    def __init__(self, app):
+        self.devices = SYS.input_devices()
+        super().__init__(app)
+
+    def rows(self):
+        app = self.app
+        if app.touch_count:
+            test = f"{app.touch_count} aanrakingen ontvangen · het aanraakscherm werkt"
+        else:
+            test = "Nog geen aanraking ontvangen · tik met je vinger op dit scherm"
+        rows = [{"label": "Aanraaktest", "sub": test, "style": "accent" if app.touch_count else None}]
+        if not any(d["kind"] == "touchscreen" for d in self.devices):
+            rows.append({"label": "Geen aanraakscherm gevonden",
+                         "sub": "Het systeem ziet geen aanraakscherm. Werkt het wel onder Windows? Meld dan het "
+                                "type computer, dan kan de juiste ondersteuning worden toegevoegd."})
+        for d in self.devices:
+            rows.append({"label": INPUT_KINDS.get(d["kind"], d["kind"]), "sub": d["name"]})
+        return rows
 
 
 class HistoryScreen(MenuScreen):
@@ -2098,6 +2315,10 @@ class App:
         # Zonder libdecor-plugin wordt het venster in cage nooit zichtbaar (zwart scherm):
         # gebruik direct xdg-shell, cage tekent toch geen vensterranden.
         os.environ.setdefault("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0")
+        # Aanraakscherm: de app verwerkt vingers zelf (zie handle), dus SDL hoeft er geen
+        # nep-muisklikken van te maken (en andersom geen nep-aanrakingen van de muis).
+        os.environ.setdefault("SDL_TOUCH_MOUSE_EVENTS", "0")
+        os.environ.setdefault("SDL_MOUSE_TOUCH_EVENTS", "0")
         pygame.init()
         pygame.display.set_caption("Radio")
         self.lib = S.Library()
@@ -2133,6 +2354,10 @@ class App:
         self.down_pos = None
         self.dragging = False
         self.touchpad_until = 0.0
+        self.finger = None          # id van de vinger die nu het scherm aanraakt
+        self.touch_count = 0
+        self.night = False
+        self.sleep_fade_from = None
         self.weather = None
         self._next_weather = 0
         self.news = []
@@ -2141,6 +2366,8 @@ class App:
         self.history = S.load_history()
         self._last_title = None
         self.alarm_next = None
+        self.alarm_index = None
+        self.alarm_fired = None
         self.alarm_fade = None
         self.snooze_at = None
         self.alarm_changed()
@@ -2150,6 +2377,11 @@ class App:
         self._next_net = 0
         self.clock = pygame.time.Clock()
         self.setup_canvas()
+        try:
+            log.info("invoer: %s", "; ".join(f"{d['kind']}: {d['name']}" for d in SYS.input_devices()) or "geen")
+        except Exception:
+            log.exception("invoerapparaten opvragen mislukt")
+        self.night_tick(force=True)
         targets = self.installer_targets()
         if targets:
             # opgestart vanaf de USB-stick op een computer met een interne schijf: eerst installeren
@@ -2318,6 +2550,12 @@ class App:
 
     def set_volume(self, v):
         self.alarm_fade = None  # zelf aan het volume gedraaid: wekker niet verder laten oplopen
+        if self.night and v > NIGHT_MAX_VOLUME:
+            v = NIGHT_MAX_VOLUME
+            if self.player.volume >= NIGHT_MAX_VOLUME:
+                self.toast(f"Nachtmodus: volume maximaal {NIGHT_MAX_VOLUME}%")
+        if self.sleep_fade_from is not None:
+            self.sleep_fade_from = v  # na de slaaptimer komt dit volume terug
         self.player.set_volume(v)
         if self.player is self.local_player:
             self.lib.state["volume"] = self.player.volume
@@ -2326,7 +2564,40 @@ class App:
     def change_volume(self, d):
         self.set_volume(self.player.volume + d)
 
+    def end_sleep_fade(self):
+        """Slaaptimer klaar of uitgezet: het volume van vóór het zachter worden terugzetten."""
+        if self.sleep_fade_from is not None:
+            self.player.set_volume(self.sleep_fade_from)
+            self.sleep_fade_from = None
+
+    def sleep_tick(self, now):
+        if not self.sleep_until:
+            return
+        left = self.sleep_until - now
+        if left <= 0:
+            self.sleep_until, self.sleep_index = None, 0
+            self.player.stop()
+            self.end_sleep_fade()
+        elif left <= SLEEP_FADE_S and self.player.want_url:
+            if self.sleep_fade_from is None:
+                self.sleep_fade_from = self.player.volume
+            vol = int(self.sleep_fade_from * left / SLEEP_FADE_S)
+            if vol != self.player.volume:
+                self.player.set_volume(vol)
+
+    def night_tick(self, force=False):
+        start = self.lib.state.get("night", 0)
+        hour = datetime.datetime.now().hour
+        night = bool(start) and (hour < NIGHT_END if start >= 24 else (hour >= start or hour < NIGHT_END))
+        if night == self.night and not force:
+            return
+        was, self.night = self.night, night
+        if night and not was and not self.alarm_fade and self.dialog is None:
+            if self.player.volume > NIGHT_MAX_VOLUME:
+                self.player.set_volume(NIGHT_MAX_VOLUME)
+
     def cycle_sleep(self):
+        self.end_sleep_fade()
         self.sleep_index = (self.sleep_index + 1) % len(SLEEP_STEPS)
         mins = SLEEP_STEPS[self.sleep_index]
         if mins:
@@ -2473,7 +2744,13 @@ class App:
 
     # ---------------------------------------------------------- wekker
     def alarm_changed(self):
-        self.alarm_next = A.next_time(A.config(self.lib.state), datetime.datetime.now())
+        self.alarm_next, self.alarm_index = A.next_alarm(self.lib.state, datetime.datetime.now())
+
+    def alarm_label(self):
+        """'Wekker 07:00' als er binnen een dag een wekker afgaat."""
+        if self.alarm_next and self.alarm_next - datetime.datetime.now() < datetime.timedelta(hours=24):
+            return f"Wekker {self.alarm_next:%H:%M}"
+        return None
 
     def alarm_default_station(self):
         url = self.lib.state.get("last_url")
@@ -2482,8 +2759,12 @@ class App:
             return self.lib.stations[i]
         return self.lib.stations[0] if self.lib.stations else None
 
-    def fire_alarm(self):
-        cfg = A.config(self.lib.state)
+    def fire_alarm(self, index=None):
+        items = A.alarms(self.lib.state)
+        if index is None:
+            index = self.alarm_index
+        cfg = items[index] if index is not None and index < len(items) else A.config(self.lib.state)
+        self.alarm_fired = index
         st = None
         if cfg["url"]:
             i = self.lib.index_of(cfg["url"])
@@ -2496,6 +2777,7 @@ class App:
         while len(self.stack) > 1:
             self.pop()
         self.sleep_until, self.sleep_index = None, 0
+        self.sleep_fade_from = None
         self.player.set_volume(A.START_VOLUME)
         self.play_station(st, save=False)
         self.alarm_fade = (time.monotonic(), A.START_VOLUME, cfg["volume"])
@@ -2516,12 +2798,13 @@ class App:
     def alarm_tick(self, now):
         if self.alarm_next and datetime.datetime.now() >= self.alarm_next:
             late = (datetime.datetime.now() - self.alarm_next).total_seconds()
+            index = self.alarm_index
             self.alarm_changed()
             if late < 300:  # niet alsnog afgaan als de computer lang uit of bevroren was
-                self.fire_alarm()
+                self.fire_alarm(index)
         if self.snooze_at and now >= self.snooze_at:
             self.snooze_at = None
-            self.fire_alarm()
+            self.fire_alarm(self.alarm_fired)
         if self.alarm_fade:
             t0, start, target = self.alarm_fade
             frac = max(0.0, min(1.0, (now - t0) / A.FADE_S))
@@ -2564,7 +2847,34 @@ class App:
         SYS.poweroff()
 
     # ---------------------------------------------------------- invoer
+    def finger_event(self, ev):
+        """Aanraakscherm -> dezelfde afhandeling als de muis. Alleen de eerste vinger telt.
+        SDL geeft de plek als fractie (0..1) van het venster."""
+        dw, dh = self.display.get_size()
+        pos = (min(dw - 1, max(0, int(ev.x * dw))), min(dh - 1, max(0, int(ev.y * dh))))
+        if ev.type == pygame.FINGERDOWN:
+            if self.finger is not None:
+                return None
+            self.finger = ev.finger_id
+            self.touch_count += 1
+            if self.touch_count == 1:
+                log.info("eerste aanraking ontvangen op %s", pos)
+            return pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos, finger=True)
+        if ev.finger_id != self.finger:
+            return None
+        if ev.type == pygame.FINGERUP:
+            self.finger = None
+            return pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=pos, finger=True)
+        return pygame.event.Event(pygame.MOUSEMOTION, pos=pos, rel=(0, 0), buttons=(1, 0, 0), finger=True)
+
     def handle(self, ev):
+        if ev.type in (pygame.FINGERDOWN, pygame.FINGERUP, pygame.FINGERMOTION):
+            ev = self.finger_event(ev)
+            if ev is None:
+                return
+        elif ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION) and \
+                getattr(ev, "touch", False):
+            return  # door SDL van een aanraking gemaakte muisklik: die vinger is hierboven al verwerkt
         if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN, pygame.MOUSEWHEEL):
             self.last_input = time.monotonic()
         if ev.type == pygame.QUIT:
@@ -2694,9 +3004,8 @@ class App:
         self.news_tick(now)
         self.idle_tick(now)
         self.record_title()
-        if self.sleep_until and now >= self.sleep_until:
-            self.sleep_until, self.sleep_index = None, 0
-            self.player.stop()
+        self.sleep_tick(now)
+        self.night_tick()
         if self._state_dirty_at and now >= self._state_dirty_at:
             self._state_dirty_at = None
             self.lib.save_state()
@@ -2724,6 +3033,8 @@ class App:
                 c.blit(img, r)
         if self.dialog:
             self.dialog.draw(c)
+        if self.night:
+            c.fill(NIGHT_TINT, special_flags=pygame.BLEND_RGB_MULT)
         if self.busy:
             shade = pygame.Surface((self.w, self.h), pygame.SRCALPHA)
             shade.fill((0, 0, 0, 150))

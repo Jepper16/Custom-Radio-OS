@@ -33,15 +33,21 @@ the radio runs from the internal disk, without the stick.
   Stations without a logo get their initials.
 - **Search stations** by name, or pick from *Popular in the Netherlands/Belgium*. Tap **+** to save a station.
 - **Manage stations**: change the order, delete stations or restore the default list.
-- **Sleep timer** of 15, 30, 60 or 90 minutes.
+- **Sleep timer** of 15, 30, 60 or 90 minutes. In the last minute the sound fades out slowly;
+  the next time you listen, the volume is back where it was.
 - **Autoplay**: after power-on, the last station you picked starts playing right away.
 - **Reconnect**: if the stream or the Wi-Fi drops, the radio retries on its own.
 - **Screen off** for the night: the radio keeps playing. Tap the screen to turn it back on.
-- **Alarm clock**: wake up to a station of your choice, every day, on weekdays or at weekends.
+- **Alarm clocks**: up to six alarms, each with its own time, days (every day, weekdays or weekend),
+  station and volume. For example 07:00 on weekdays and 09:30 at the weekend.
   The volume rises slowly over a minute; snooze gives you 9 more minutes. The device must stay on
   (the screen can be off).
+- **Day off?** **Volgende wekker overslaan** (Skip next alarm) skips the next alarm just once; after that
+  it goes off as usual again.
 - **Recently played**: a list of the songs you heard, with station and time. Tap one to play that station again.
 - **Brightness** of the screen, adjustable under Settings.
+- **Night mode**: from 22:00, 23:00 or midnight until 07:00 the screen is dimmer and warmer, and the volume
+  stays at 30% or below (an alarm still rings at its own volume).
 - **Play on Sonos**: Sonos speakers and groups on your network are found automatically. Tap the speaker
   button in the top bar (or **Instellingen → Geluid**) and pick a room. The Sonos fetches the stream itself;
   station, play/stop, volume, sleep timer and alarm then control that speaker. No Sonos account is needed,
@@ -50,7 +56,9 @@ the radio runs from the internal disk, without the stick.
 ### Home screen
 
 Tap **Thuis** (Home) for a large clock, the weather with a **rain radar for the next two hours**, the forecast
-for three days, **news headlines** and a mini player. Tap a headline to read its summary.
+for three days, **news headlines**, your **first four stations as big buttons** (one tap and it plays,
+tap again to stop) and a mini player. Tap a headline to read its summary. The order of the station
+buttons follows your station list (**Zenders beheren**, Manage stations).
 Under Settings you can choose:
 
 - **Startscherm** (Start screen): the radio or the home screen.
@@ -73,6 +81,9 @@ Under Settings you can choose:
 - **Rotate the screen** in steps of 90°. Handy for tablets with a portrait screen.
 - **Scrolling** with a touchpad works like on Windows (the content follows your fingers); a mouse wheel
   scrolls the usual way. **Instellingen → Scrollrichting** (Scroll direction) flips both.
+- **Touchscreen**: tap and swipe with one finger. **Instellingen → Aanraakscherm en invoer**
+  (Touchscreen and input) shows which touchscreen, touchpad and keyboard the system found and whether
+  touches reach the radio. Handy when a touchscreen does not respond.
 - **Controls** by touchscreen, mouse or keyboard:
   - ← → picks another station, ↑ ↓ changes the volume, space plays or stops.
   - Media keys and volume buttons work too.

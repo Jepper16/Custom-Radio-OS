@@ -8,6 +8,8 @@
 # start zonder venster en maakt na het opgegeven aantal seconden een schermafdruk.
 # EARLY=<seconden> EARLY_SHOT=<bestand.ppm> maakt daarnaast een vroege schermafdruk (opstartscherm).
 # DISK=<image> start een kant-en-klare schijf als interne SATA-schijf in plaats van de ISO als stick.
+# De VM heeft een virtueel aanraakscherm; in de automatische test wordt daar 20 s voor de laatste
+# schermafdruk één keer op getikt (rechtsboven, op de klok), zodat de app dat in zijn logboek zet.
 set -euo pipefail
 
 ISO="${1:-}"
@@ -31,6 +33,7 @@ ARGS=(-m 4096 -smp 2
       -drive if=none,id=stick,format=raw,file="$STICK"
       -device qemu-xhci "${DEV[@]}"
       -device usb-tablet
+      -device virtio-multitouch-pci
       -vga std
       -nic user,model=virtio-net-pci
       -audiodev none,id=snd -device intel-hda -device hda-duplex,audiodev=snd)
@@ -43,19 +46,55 @@ fi
 
 if [ -n "${HEADLESS:-}" ]; then
     MON="$WORK/monitor.sock"
-    qemu-system-x86_64 "${ARGS[@]}" -display none -monitor unix:"$MON",server,nowait &
+    QMP="$WORK/qmp.sock"
+    qemu-system-x86_64 "${ARGS[@]}" -display none -monitor unix:"$MON",server,nowait \
+        -qmp unix:"$QMP",server,nowait &
     QPID=$!
-    python3 - "$MON" "${EARLY:-0}" "${EARLY_SHOT:-$WORK/early.ppm}" "$HEADLESS" "${SHOT:-$WORK/screen.ppm}" <<'PY'
-import socket, sys, time
+    python3 - "$MON" "${EARLY:-0}" "${EARLY_SHOT:-$WORK/early.ppm}" "$HEADLESS" "${SHOT:-$WORK/screen.ppm}" \
+        "$QMP" <<'PY'
+import json, socket, sys, time
 mon, early, early_shot, late, shot = sys.argv[1], float(sys.argv[2]), sys.argv[3], float(sys.argv[4]), sys.argv[5]
 t0 = time.monotonic()
-while True:
-    try:
-        s = socket.socket(socket.AF_UNIX); s.connect(mon); break
-    except OSError:
-        time.sleep(0.2)
+
+
+def connect(path):
+    while True:
+        try:
+            c = socket.socket(socket.AF_UNIX); c.connect(path); return c
+        except OSError:
+            time.sleep(0.2)
+
+
+s = connect(mon)
+q = connect(sys.argv[6]); qf = q.makefile()
+qf.readline()
+
+
+def qmp(cmd, **args):
+    q.sendall((json.dumps({"execute": cmd, "arguments": args} if args else {"execute": cmd}) + "\n").encode())
+    while True:
+        r = json.loads(qf.readline())
+        if "return" in r or "error" in r:
+            return r
+
+
+def touch(x, y):
+    """Eén tik op het virtuele aanraakscherm; x en y als fractie van het scherm."""
+    def mt(kind, axis="x", value=0):
+        return {"type": "mtt", "data": {"type": kind, "slot": 0, "tracking-id": 1, "axis": axis, "value": value}}
+    r1 = qmp("input-send-event", events=[mt("begin"), mt("data", "x", int(x * 32767)),
+                                         mt("data", "y", int(y * 32767)),
+                                         {"type": "btn", "data": {"down": True, "button": "touch"}}])
+    time.sleep(0.15)
+    r2 = qmp("input-send-event", events=[mt("end"), {"type": "btn", "data": {"down": False, "button": "touch"}}])
+    print("aanraking verstuurd:", r1, r2, flush=True)
+
+
+qmp("qmp_capabilities")
 for at, path in ([(early, early_shot)] if early else []) + [(late, shot)]:
     if path == shot:
+        time.sleep(max(0.0, at - 20 - (time.monotonic() - t0)))
+        touch(0.97, 0.03)
         # zoals iemand die even een toets indrukt: haalt het klokscherm (na 5 min niets doen) weg
         time.sleep(max(0.0, at - 5 - (time.monotonic() - t0)))
         s.sendall(b"sendkey shift\n")
