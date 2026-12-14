@@ -21,7 +21,7 @@ ARGS=(-m 2048 -smp 2
       -drive if=none,id=stick,format=raw,file="$STICK"
       -device qemu-xhci -device usb-storage,drive=stick,bootindex=0
       -device usb-tablet
-      -device virtio-vga
+      -vga std
       -nic user,model=virtio-net-pci
       -audiodev none,id=snd -device intel-hda -device hda-duplex,audiodev=snd)
 [ -w /dev/kvm ] && ARGS+=(-enable-kvm -cpu host)
