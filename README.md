@@ -56,9 +56,18 @@ GitHub Actions builds `radio-os-amd64.iso` automatically on every push
 ([workflow](.github/workflows/build.yml)):
 
 - **Actions** → latest run → artifact **radio-os-iso**, or
-- download it from **Releases**. To make a new release, bump the version number in
-  [`VERSION`](VERSION) and push to `main`. The workflow then builds the ISO,
-  tests it and publishes the release.
+- download it from **Releases**.
+
+### Versions
+
+Every change gets its own version number in [`VERSION`](VERSION):
+
+- **+1.0** for a big change (for example 1.3 → 2.0),
+- **+0.1** for a small change (for example 1.1 → 1.2).
+
+The commit title is `Versie X.Y: what was done`, so the runs under Actions read like a changelog.
+After a push to `main`, the workflow builds the ISO, tests it and publishes the release.
+Changes to only the README or `docs/` don't start a build and don't need a new version.
 
 You can also build it yourself, see [Building it yourself](#building-it-yourself).
 
