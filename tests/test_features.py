@@ -254,3 +254,45 @@ def test_flash_keeps_persistence(tmp_path):
     r = subprocess.run(["busybox", "sh", flash, str(tmp_path / "full.iso"), str(disk), str(start)],
                        capture_output=True, text=True)
     assert r.returncode != 0 and disk.read_bytes() == before
+
+
+def test_wifi_wrong_password_asks_again(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=40):
+        calls.append(cmd)
+        if cmd[:4] == ["nmcli", "--wait", "30", "device"]:
+            if cmd[-1] == "goed":
+                return 0, "", ""
+            return 4, "", "Error: Connection activation failed: (7) Secrets were required, but not provided.\n"
+        if cmd[:3] == ["nmcli", "-t", "-f"]:
+            return 0, "", ""  # geen bewaarde netwerken
+        return 0, "", ""
+
+    monkeypatch.setattr(SYS, "_run", fake_run)
+    ok, msg, need = SYS.wifi_connect("Thuis", "fout")
+    assert (ok, msg, need) == (False, "Verkeerd wachtwoord", True)
+    assert calls[-1] == ["nmcli", "connection", "delete", "id", "Thuis"]  # fout wachtwoord niet bewaard
+    assert SYS.wifi_connect("Thuis", "goed") == (True, "Verbonden met Thuis", False)
+
+    # in de app: na een fout wachtwoord komt het invulscherm terug, met de vorige poging ingevuld
+    app = make_app()
+    scr = ui.WifiScreen(app)
+    app.push(scr)
+    scr.connect("Thuis", "fout")
+    for _ in range(100):
+        app.step()
+        if isinstance(app.screen, ui.TextInputScreen):
+            break
+        time.sleep(0.01)
+    inp = app.screen
+    assert isinstance(inp, ui.TextInputScreen) and inp.value == "fout" and "Verkeerd" in inp.note
+    app.step()
+    inp.value = "goed"
+    inp.submit()
+    for _ in range(100):
+        app.step()
+        if not app.busy:
+            break
+        time.sleep(0.01)
+    assert isinstance(app.screen, ui.WifiScreen)

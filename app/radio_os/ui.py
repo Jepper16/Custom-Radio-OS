@@ -922,18 +922,25 @@ class WifiScreen(MenuScreen):
                 if known:
                     self.connect(ssid, None)
                 else:
-                    app.push(TextInputScreen(app, f"Wachtwoord voor {ssid}", secret=True,
-                                             on_ok=lambda pw: self.connect(ssid, pw)))
+                    self.ask_password(ssid)
             app.run_bg(lambda: SYS.wifi_known(ssid), check)
         else:
             self.connect(ssid, None)
+
+    def ask_password(self, ssid, previous="", note=None):
+        self.app.push(TextInputScreen(self.app, f"Wachtwoord voor {ssid}", secret=True, value=previous, note=note,
+                                      on_ok=lambda pw: self.connect(ssid, pw)))
 
     def connect(self, ssid, password):
         app = self.app
 
         def done(res, err):
-            ok, msg = res if res else (False, str(err))
-            app.toast(msg, bad=not ok)
+            ok, msg, need_password = res if res else (False, str(err), False)
+            if need_password:
+                # meteen opnieuw proberen, met de vorige poging al ingevuld (typfout verbeteren)
+                self.ask_password(ssid, password or "", "Verkeerd wachtwoord – probeer het nog een keer")
+            else:
+                app.toast(msg, bad=not ok)
             if ok:
                 app.refresh_net()
             self.scan()
@@ -1077,10 +1084,11 @@ class BluetoothScreen(MenuScreen):
 
 
 class TextInputScreen(Screen):
-    def __init__(self, app, title, secret=False, on_ok=None):
+    def __init__(self, app, title, secret=False, on_ok=None, value="", note=None):
         super().__init__(app)
         self.title, self.secret, self.on_ok = title, secret, on_ok
-        self.value = ""
+        self.value = value
+        self.note = note
         self.reveal = False
 
     def layout(self, w, h):
@@ -1133,6 +1141,9 @@ class TextInputScreen(Screen):
         cursor = "|" if int(time.time() * 2) % 2 else ""
         blit_text(surf, app.fonts, shown + cursor, app.fs_large, TEXT,
                   (self.field.x + app.u * 2, self.field.centery), "midleft", max_w=self.field.w - app.u * 4)
+        if self.note:
+            blit_text(surf, app.fonts, self.note, app.fs_normal, BAD,
+                      (self.field.x, self.field.y - app.u * 2), "bottomleft", max_w=self.field.w)
         self.btn_eye.label = "Verberg" if self.reveal else "Toon"
         self.btn_eye.draw(surf, app, app.pressed(self.btn_eye.rect))
         self.kb.draw(surf, app, app.press_pos)

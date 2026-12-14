@@ -107,21 +107,32 @@ def wifi_known(ssid):
     return False
 
 
+PASSWORD_ERRORS = ("secrets were required", "802-11-wireless-security", "psk", "password", "no secrets")
+
+
 def wifi_connect(ssid, password=None):
+    """Verbinden; geeft (gelukt, melding, wachtwoord_nodig) terug. Een wachtwoord dat niet werkt
+    wordt niet bewaard, zodat het bij de volgende poging opnieuw gevraagd wordt."""
     if password is None and wifi_known(ssid):
         cmd = ["nmcli", "--wait", "30", "connection", "up", "id", ssid]
     else:
+        if password:
+            wifi_forget(ssid)  # oud (fout) wachtwoord weg, anders komt er een tweede profiel bij
         cmd = ["nmcli", "--wait", "30", "device", "wifi", "connect", ssid]
         if password:
             cmd += ["password", password]
     code, out, err = _run(cmd, timeout=45)
     if code == 0:
-        return True, f"Verbonden met {ssid}"
+        return True, f"Verbonden met {ssid}", False
     msg = (err or out).strip().splitlines()
     text = msg[-1] if msg else "onbekende fout"
-    if "Secrets were required" in text or "802-11-wireless-security" in text:
+    need_password = any(e in text.lower() for e in PASSWORD_ERRORS)
+    if need_password:
         text = "Verkeerd wachtwoord"
-    return False, text
+        wifi_forget(ssid)
+    elif password:
+        wifi_forget(ssid)  # mislukt om een andere reden: niets half bewaren
+    return False, text, need_password
 
 
 def wifi_forget(ssid):
