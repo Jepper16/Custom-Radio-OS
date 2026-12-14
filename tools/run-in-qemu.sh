@@ -8,7 +8,7 @@
 # start zonder venster en maakt na het opgegeven aantal seconden een schermafdruk.
 # EARLY=<seconden> EARLY_SHOT=<bestand.ppm> maakt daarnaast een vroege schermafdruk (opstartscherm).
 # DISK=<image> start een kant-en-klare schijf als interne SATA-schijf in plaats van de ISO als stick.
-# De VM heeft een virtueel aanraakscherm; in de automatische test wordt daar 20 s voor de laatste
+# De VM heeft een virtueel aanraakscherm; in de automatische test wordt daar 75 s voor de laatste
 # schermafdruk één keer op getikt (rechtsboven, op de klok), zodat de app dat in zijn logboek zet.
 set -euo pipefail
 
@@ -93,7 +93,8 @@ def touch(x, y):
 qmp("qmp_capabilities")
 for at, path in ([(early, early_shot)] if early else []) + [(late, shot)]:
     if path == shot:
-        time.sleep(max(0.0, at - 20 - (time.monotonic() - t0)))
+        # ruim een minuut voor het einde: Linux schrijft het logboek pas na zo'n 30 s naar de schijf
+        time.sleep(max(0.0, at - 75 - (time.monotonic() - t0)))
         touch(0.97, 0.03)
         # zoals iemand die even een toets indrukt: haalt het klokscherm (na 5 min niets doen) weg
         time.sleep(max(0.0, at - 5 - (time.monotonic() - t0)))
