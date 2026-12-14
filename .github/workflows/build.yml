@@ -106,7 +106,7 @@ jobs:
             echo "::warning title=Logboeken::kon opslagpartitie niet koppelen (start=$start)"; exit 0; }
           sudo find /mnt/stick -maxdepth 6 > files.txt || true
           {
-            echo "== bestanden"; grep -v lost+found files.txt | sed -n '1,25p'
+            echo "== bestanden"; grep -c . files.txt
             echo "== session.log"; sudo cat /mnt/stick/home/rw/radio/.cache/radio-os/session.log 2>&1 | tail -n 60
             echo "== radio.log"; sudo cat /mnt/stick/home/rw/radio/.cache/radio-os/radio.log 2>&1 | tail -n 20
             echo "== journal"; sudo grep -iE 'radio|cage|wlr|getty|login|session|python|pygame|sdl|traceback|error|fail' \
@@ -120,8 +120,12 @@ jobs:
               echo "== geen schermafdruk binnen cage"
             fi
           } | tee logs.txt
-          msg=$(sed -e 's/%/%25/g' -e 's/\r//g' logs.txt | cut -c1-220 | awk '{printf "%s%%0A", $0}')
-          echo "::warning title=Logboeken (${{ matrix.firmware }})::${msg}"
+          # per onderdeel een aparte melding (lange meldingen worden afgekapt)
+          awk '/^== /{f=sprintf("part%02d.txt", ++n)} {print > f}' logs.txt
+          for part in part*.txt; do
+            msg=$(sed -e 's/%/%25/g' -e 's/\r//g' "$part" | cut -c1-200 | tail -n 30 | awk '{printf "%s%%0A", $0}')
+            echo "::warning title=Logboeken (${{ matrix.firmware }}) $(head -n1 "$part")::${msg}"
+          done
           sudo umount /mnt/stick
       - name: Opslagpartitie aangemaakt?
         run: grep -q 'type=83' boot.txt
