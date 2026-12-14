@@ -1225,7 +1225,7 @@ class SettingsScreen(MenuScreen):
         touch = [d for d in self.devices if d["kind"] == "touchscreen"]
         if not touch:
             return "Geen aanraakscherm gevonden · tik voor details"
-        if self.app.touch_count:
+        if self.app.touch_released:
             return f"{touch[0]['name']} · werkt"
         return f"Gevonden: {touch[0]['name']}"
 
@@ -1513,11 +1513,13 @@ class InputScreen(MenuScreen):
 
     def rows(self):
         app = self.app
-        if app.touch_count:
-            test = f"{app.touch_count} aanrakingen ontvangen · het aanraakscherm werkt"
+        if app.touch_released:
+            test = f"{app.touch_released} keer aangeraakt · het aanraakscherm werkt"
+        elif app.touch_count:
+            test = "Aanraking ontvangen, maar het loslaten niet · meld dit alsjeblieft"
         else:
             test = "Nog geen aanraking ontvangen · tik met je vinger op dit scherm"
-        rows = [{"label": "Aanraaktest", "sub": test, "style": "accent" if app.touch_count else None}]
+        rows = [{"label": "Aanraaktest", "sub": test, "style": "accent" if app.touch_released else None}]
         if not any(d["kind"] == "touchscreen" for d in self.devices):
             rows.append({"label": "Geen aanraakscherm gevonden",
                          "sub": "Het systeem ziet geen aanraakscherm. Werkt het wel onder Windows? Meld dan het "
@@ -2355,7 +2357,11 @@ class App:
         self.dragging = False
         self.touchpad_until = 0.0
         self.finger = None          # id van de vinger die nu het scherm aanraakt
+        self.finger_at = 0.0
+        self.finger_pos = (0, 0)
         self.touch_count = 0
+        self.touch_released = 0
+        self._input_log = 0
         self.night = False
         self.sleep_fade_from = None
         self.weather = None
@@ -2852,10 +2858,16 @@ class App:
         SDL geeft de plek als fractie (0..1) van het venster."""
         dw, dh = self.display.get_size()
         pos = (min(dw - 1, max(0, int(ev.x * dw))), min(dh - 1, max(0, int(ev.y * dh))))
+        now = time.monotonic()
         if ev.type == pygame.FINGERDOWN:
             if self.finger is not None:
-                return None
-            self.finger = ev.finger_id
+                if now - self.finger_at < 2.0:
+                    return None  # tweede vinger tegelijk: negeren
+                # de vorige vinger is nooit losgelaten (gemist bericht): niet blijven hangen
+                log.info("aanraking zonder loslaten vergeten (vinger %s)", self.finger)
+                self.press_pos = self.down_pos = None
+                self.dragging = False
+            self.finger, self.finger_at, self.finger_pos = ev.finger_id, now, pos
             self.touch_count += 1
             if self.touch_count == 1:
                 log.info("eerste aanraking ontvangen op %s", pos)
@@ -2864,10 +2876,20 @@ class App:
             return None
         if ev.type == pygame.FINGERUP:
             self.finger = None
-            return pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=pos, finger=True)
+            if not self.touch_released:
+                log.info("eerste aanraking losgelaten op %s", pos)
+            self.touch_released += 1
+            # waar de vinger het laatst was (sommige systemen geven bij loslaten geen goede plek)
+            return pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=self.finger_pos, finger=True)
+        self.finger_at, self.finger_pos = now, pos
         return pygame.event.Event(pygame.MOUSEMOTION, pos=pos, rel=(0, 0), buttons=(1, 0, 0), finger=True)
 
     def handle(self, ev):
+        if self._input_log < 30 and ev.type in (pygame.FINGERDOWN, pygame.FINGERUP, pygame.MOUSEBUTTONDOWN,
+                                                 pygame.MOUSEBUTTONUP):
+            # foutzoeken: de eerste klikken en aanrakingen in het logboek
+            self._input_log += 1
+            log.info("invoer: %s", ev)
         if ev.type in (pygame.FINGERDOWN, pygame.FINGERUP, pygame.FINGERMOTION):
             ev = self.finger_event(ev)
             if ev is None:

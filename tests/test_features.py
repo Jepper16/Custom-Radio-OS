@@ -796,6 +796,18 @@ def test_touchscreen_fingers():
     app.push(inp)
     app.step()
     assert "werkt" in inp.rows()[0]["sub"]
+    # een gemist 'loslaten' mag het aanraakscherm niet blokkeren
+    app.pop()
+    app.pop()
+    pygame.event.post(pygame.event.Event(pygame.FINGERDOWN, finger_id=8, touch_id=1, x=0.5, y=0.5, dx=0, dy=0))
+    app.step()
+    app.finger_at -= 5
+    b = app.screen.nav[1].rect                         # Zoeken
+    x, y = b.centerx / dw, b.centery / dh
+    pygame.event.post(pygame.event.Event(pygame.FINGERDOWN, finger_id=9, touch_id=1, x=x, y=y, dx=0, dy=0))
+    pygame.event.post(pygame.event.Event(pygame.FINGERUP, finger_id=9, touch_id=1, x=0, y=0, dx=0, dy=0))
+    app.step()
+    assert isinstance(app.screen, ui.SearchScreen)
 
 
 def test_input_devices(tmp_path):

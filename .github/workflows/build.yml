@@ -137,6 +137,14 @@ jobs:
       - name: Logboeken van de virtuele schijf
         if: always()
         run: tools/vm-logs.sh vm/stick.img ${{ matrix.name }}
+      - name: Aanraakscherm werkt?
+        # de test tikt één keer op een virtueel aanraakscherm; de app moet aanraken én loslaten zien
+        run: |
+          if ! grep -q "eerste aanraking losgelaten" logs.txt; then
+            echo "::error title=Aanraakscherm (${{ matrix.name }})::De tik op het virtuele aanraakscherm kwam niet (helemaal) bij de app aan."
+            exit 1
+          fi
+          grep -E "aanraking|invoer:" logs.txt | head -n 8
       - name: Opslagpartitie aangemaakt?
         run: grep -q 'type=83' boot.txt
       - name: Bijgewerkt en instellingen bewaard?
