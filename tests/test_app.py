@@ -45,6 +45,28 @@ def test_split_terse():
     assert SYS.split_terse(r"a\\b:c") == ["a\\b", "c"]
 
 
+def test_find_boot_disk():
+    usb = {"name": "sdb", "type": "disk", "tran": "usb", "rm": True, "fstype": "iso9660", "label": "RADIO-OS",
+           "children": [{"name": "sdb1", "type": "part", "fstype": "iso9660", "label": "RADIO-OS"},
+                        {"name": "sdb2", "type": "part", "fstype": "vfat", "label": "EFI"},
+                        {"name": "sdb3", "type": "part", "fstype": "ext4", "label": "persistence"}]}
+    internal = {"name": "nvme0n1", "type": "disk", "tran": "nvme", "rm": False,
+                "children": [{"name": "nvme0n1p1", "type": "part", "fstype": "iso9660", "label": "RADIO-OS"}]}
+    windows = {"name": "sda", "type": "disk", "tran": "sata", "rm": False,
+               "children": [{"name": "sda1", "type": "part", "fstype": "vfat"},
+                            {"name": "sda3", "type": "part", "fstype": "BitLocker"}]}
+    rufus_iso = {"name": "sdc", "type": "disk", "tran": "usb", "rm": True,
+                 "children": [{"name": "sdc1", "type": "part", "fstype": "vfat", "label": "RADIO-OS"}]}
+    cd = {"name": "sr0", "type": "rom", "fstype": "iso9660", "label": "RADIO-OS"}
+    f = SYS._find_boot_disk
+    assert f([windows, usb], "") == "sdb"                    # toram: medium is geen schijf meer
+    assert f([windows, usb], "/dev/sdb1") == "sdb"
+    assert f([internal, usb], "") == "sdb"                   # USB-stick heeft voorrang
+    assert f([internal, usb], "/dev/nvme0n1p1") == "nvme0n1"  # gestart vanaf interne schijf
+    assert f([windows, rufus_iso], "") is None               # Rufus ISO-modus: niet ondersteund
+    assert f([cd], "") is None
+
+
 def test_rotation_roundtrip():
     app = make_app((800, 480))
     for rot in (0, 90, 180, 270):

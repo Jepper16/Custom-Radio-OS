@@ -179,17 +179,57 @@ def _lsblk():
         return []
 
 
-def boot_disk():
-    """De schijf waarvan dit live-systeem gestart is (bijv. 'sdb'), of None."""
-    if not os.path.ismount("/run/live/medium"):
+def _find_boot_disk(lsblk_json, medium_source):
+    """Zoek de schijf met het Radio OS-image (iso9660, label RADIO-OS).
+
+    Werkt ook met 'toram', waarbij /run/live/medium geen schijf meer is.
+    Geeft de schijfnaam terug (bijv. 'sdb') of None.
+    """
+    found = []
+
+    def walk(devs, parent=None):
+        for d in devs or []:
+            name = d.get("name") or ""
+            if (d.get("fstype") == "iso9660" and (d.get("label") or "") == "RADIO-OS"
+                    and not name.startswith(("sr", "loop"))):
+                disk = name if d.get("type") == "disk" else (d.get("pkname") or parent or name)
+                top = parent_info.get(disk, {})
+                if disk not in [f[0] for f in found]:
+                    found.append((disk, top))
+            walk(d.get("children"), name if d.get("type") == "disk" else parent)
+
+    parent_info = {d.get("name"): d for d in lsblk_json}
+    walk(lsblk_json)
+    if not found:
         return None
-    code, out, _ = _run(["findmnt", "-n", "-o", "SOURCE", "/run/live/medium"], timeout=5)
+    if medium_source:
+        src = os.path.basename(medium_source)
+        for disk, _ in found:
+            if src == disk or src.startswith(disk):
+                return disk
+    if len(found) > 1:  # bijv. al geïnstalleerd op de interne schijf: kies de USB-stick
+        for disk, info in found:
+            if info.get("tran") == "usb" or str(info.get("rm")) in ("1", "True", "true"):
+                return disk
+    return found[0][0]
+
+
+def boot_disk():
+    """De schijf waarvan Radio OS gestart is (bijv. 'sdb'), of None als het geen live-systeem is."""
+    if not os.path.isdir("/run/live"):
+        return None
+    src = ""
+    if os.path.ismount("/run/live/medium"):
+        code, out, _ = _run(["findmnt", "-n", "-o", "SOURCE", "/run/live/medium"], timeout=5)
+        src = out.strip() if code == 0 else ""
+    code, out, _ = _run(["lsblk", "-J", "-o", "NAME,PKNAME,TYPE,FSTYPE,LABEL,TRAN,RM"], timeout=5)
     if code != 0:
         return None
-    src = out.strip()
-    code, out, _ = _run(["lsblk", "-n", "-o", "PKNAME", src], timeout=5)
-    parent = out.strip().splitlines()[0] if code == 0 and out.strip() else ""
-    return parent or os.path.basename(src)
+    try:
+        devs = json.loads(out).get("blockdevices", [])
+    except ValueError:
+        return None
+    return _find_boot_disk(devs, src if src.startswith("/dev/") else "")
 
 
 def install_targets():

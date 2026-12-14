@@ -17,7 +17,7 @@ cp "$ISO" "$STICK"
 truncate -s 4G "$STICK"
 
 # shellcheck disable=SC2054  # komma's horen bij de QEMU-opties
-ARGS=(-m 2048 -smp 2
+ARGS=(-m 4096 -smp 2
       -drive if=none,id=stick,format=raw,file="$STICK"
       -device qemu-xhci -device usb-storage,drive=stick,bootindex=0
       -device usb-tablet

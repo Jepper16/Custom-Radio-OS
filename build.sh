@@ -31,6 +31,10 @@ BOOT_OPTS="$BOOT_OPTS vt.global_cursor_default=0 consoleblank=0 hostname=radio"
 # ('device descriptor read/64, error -110'); de oude herkenningsmethode en geen
 # USB-energiebesparing lossen dat op veel laptops op.
 BOOT_OPTS="$BOOT_OPTS usbcore.old_scheme_first=1 usbcore.autosuspend=-1"
+# Het hele systeem bij het opstarten naar het werkgeheugen kopiëren: daarna wordt
+# er niet meer van de stick gelezen (sneller, en geen vastlopers bij haperende USB).
+# live-boot slaat dit zelf over als er te weinig geheugen is.
+BOOT_OPTS="$BOOT_OPTS toram"
 
 lb config \
     --mode debian \

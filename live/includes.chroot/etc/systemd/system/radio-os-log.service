@@ -1,6 +1,6 @@
 [Unit]
 Description=Radio OS: systeemlogboek op de stick bewaren (voor foutzoeken)
-ConditionPathIsMountPoint=/run/live/medium
+ConditionKernelCommandLine=boot=live
 
 [Service]
 Type=simple

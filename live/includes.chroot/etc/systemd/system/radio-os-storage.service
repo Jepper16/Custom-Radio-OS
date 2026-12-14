@@ -2,7 +2,7 @@
 Description=Radio OS: opslag voor instellingen voorbereiden (eerste start vanaf USB)
 After=local-fs.target systemd-udevd.service
 Before=getty@tty1.service
-ConditionPathIsMountPoint=/run/live/medium
+ConditionKernelCommandLine=boot=live
 
 [Service]
 Type=oneshot
