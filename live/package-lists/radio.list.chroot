@@ -29,6 +29,7 @@ wireless-regdb
 
 # beeld: kiosk-compositor + grafische drivers
 cage
+grim
 libgl1-mesa-dri
 libegl-mesa0
 libgles2

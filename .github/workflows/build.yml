@@ -111,6 +111,14 @@ jobs:
             echo "== radio.log"; sudo cat /mnt/stick/home/rw/radio/.cache/radio-os/radio.log 2>&1 | tail -n 20
             echo "== journal"; sudo grep -iE 'radio|cage|wlr|getty|login|session|python|pygame|sdl|traceback|error|fail' \
               /mnt/stick/home/rw/.radio-os-log/journal.txt 2>&1 | grep -v 'radio-os-log' | tail -n 80
+            if sudo test -f /mnt/stick/home/rw/radio/.cache/radio-os/screen.png; then
+              sudo cp /mnt/stick/home/rw/radio/.cache/radio-os/screen.png screen-intern-${{ matrix.firmware }}.png
+              sudo chmod 644 screen-intern-${{ matrix.firmware }}.png
+              echo "== schermafdruk binnen cage (grim)"
+              python3 tools/check-screenshot.py screen-intern-${{ matrix.firmware }}.png | sed -n '1p;$p'
+            else
+              echo "== geen schermafdruk binnen cage"
+            fi
           } | tee logs.txt
           msg=$(sed -e 's/%/%25/g' -e 's/\r//g' logs.txt | cut -c1-220 | awk '{printf "%s%%0A", $0}')
           echo "::warning title=Logboeken (${{ matrix.firmware }})::${msg}"
@@ -133,7 +141,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: screenshot-${{ matrix.firmware }}
-          path: screen-${{ matrix.firmware }}.png
+          path: screen-*.png
 
   release:
     name: Release

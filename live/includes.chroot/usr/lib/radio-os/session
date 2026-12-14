@@ -32,6 +32,14 @@ LOG="$LOGDIR/session.log"
   done
 ) >/dev/null 2>&1 &
 
+# Foutzoeken: na 30 s een schermafdruk van wat cage toont (blijft op de stick bewaard)
+(
+  sleep 30
+  for d in "$XDG_RUNTIME_DIR"/wayland-[0-9]; do
+    [ -S "$d" ] && WAYLAND_DISPLAY=$(basename "$d") grim "$LOGDIR/screen.png" && break
+  done
+) >>"$LOG" 2>&1 &
+
 APP=/usr/lib/radio-os/app/radio.py
 fails=0
 while true; do
