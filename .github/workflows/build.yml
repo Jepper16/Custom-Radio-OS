@@ -86,12 +86,31 @@ jobs:
       - name: Opstarten vanaf virtuele USB-stick
         env:
           FIRMWARE: ${{ matrix.firmware }}
-          HEADLESS: "240"
+          HEADLESS: "360"
           SHOT: ${{ github.workspace }}/screen-${{ matrix.firmware }}.ppm
           WORK: ${{ github.workspace }}/vm
         run: |
           mkdir -p vm
+          ls -l /dev/kvm || true
           tools/run-in-qemu.sh out/radio-os-amd64.iso | tee boot.txt
+      - name: Logboeken van de virtuele stick
+        if: always()
+        shell: bash
+        run: |
+          start=$(sfdisk -d vm/stick.img | awk -F'[=,]' '/type=83/{gsub(/ /,"",$2); print $2}')
+          [ -n "$start" ] || { echo "geen opslagpartitie"; exit 0; }
+          sudo mkdir -p /mnt/stick
+          sudo mount -o loop,ro,offset=$((start * 512)) vm/stick.img /mnt/stick
+          sudo find /mnt/stick -maxdepth 6 | head -50
+          {
+            echo "== session.log"; sudo cat /mnt/stick/home/radio/.cache/radio-os/session.log 2>&1 | tail -n 40
+            echo "== radio.log"; sudo cat /mnt/stick/home/radio/.cache/radio-os/radio.log 2>&1 | tail -n 20
+            echo "== journal"; sudo grep -iE 'radio|cage|wlr|getty|login|session|python|pygame|sdl|traceback|error|fail' \
+              /mnt/stick/home/.radio-os-log/journal.txt 2>&1 | grep -v 'radio-os-log' | tail -n 80
+          } | tee logs.txt
+          msg=$(sed -e 's/%/%25/g' -e 's/\r//g' logs.txt | cut -c1-220 | awk '{printf "%s%%0A", $0}')
+          echo "::warning title=Logboeken (${{ matrix.firmware }})::${msg}"
+          sudo umount /mnt/stick
       - name: Opslagpartitie aangemaakt?
         run: grep -q 'type=83' boot.txt
       - name: Radio-app op het scherm?

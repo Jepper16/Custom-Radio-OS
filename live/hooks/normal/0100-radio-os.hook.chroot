@@ -23,7 +23,7 @@ ln -sf /usr/share/zoneinfo/Europe/Amsterdam /etc/localtime
 echo "Europe/Amsterdam" > /etc/timezone
 
 # --- diensten ---
-systemctl enable NetworkManager.service systemd-timesyncd.service radio-os-storage.service
+systemctl enable NetworkManager.service systemd-timesyncd.service radio-os-storage.service radio-os-log.service
 systemctl set-default multi-user.target
 
 # Geen Ctrl+Alt+Del-herstart, geen debug-shell, geen slaapstand, geen extra consoles

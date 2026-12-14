@@ -1,0 +1,11 @@
+[Unit]
+Description=Radio OS: systeemlogboek op de stick bewaren (voor foutzoeken)
+ConditionPathIsMountPoint=/run/live/medium
+
+[Service]
+Type=simple
+# Na het opstarten het logboek van deze start naar de (bewaarde) /home schrijven.
+ExecStart=/bin/sh -c 'sleep 75; mkdir -p /home/.radio-os-log; journalctl -b --no-pager -o short-monotonic > /home/.radio-os-log/journal.txt 2>&1; sync'
+
+[Install]
+WantedBy=multi-user.target

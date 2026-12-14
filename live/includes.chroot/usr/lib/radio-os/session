@@ -14,6 +14,12 @@ LOGDIR="$HOME/.cache/radio-os"
 mkdir -p "$LOGDIR"
 LOG="$LOGDIR/session.log"
 : > "$LOG"
+{
+  echo "sessie gestart: $(date)"
+  echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+  ls -l /dev/dri 2>&1
+  id
+} >> "$LOG"
 
 # Geluid: systeemvolume vol en niet gedempt; de radio-app regelt het volume zelf.
 (
