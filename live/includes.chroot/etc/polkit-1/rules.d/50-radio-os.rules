@@ -1,0 +1,26 @@
+// Radio OS: de gebruiker 'radio' mag zonder wachtwoord wifi beheren,
+// de computer uitzetten/herstarten en (vanaf de USB-stick) installeren.
+// Verder niets: er is geen sudo en het root-account is vergrendeld.
+polkit.addRule(function (action, subject) {
+    if (subject.user !== "radio") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0) {
+        return polkit.Result.YES;
+    }
+    var power = [
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.power-off-multiple-sessions",
+        "org.freedesktop.login1.power-off-ignore-inhibit",
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.reboot-multiple-sessions",
+        "org.freedesktop.login1.reboot-ignore-inhibit"
+    ];
+    if (power.indexOf(action.id) >= 0) {
+        return polkit.Result.YES;
+    }
+    if (action.id === "org.radio-os.install") {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

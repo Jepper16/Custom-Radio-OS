@@ -1,0 +1,13 @@
+[Unit]
+Description=Radio OS: opslag voor instellingen voorbereiden (eerste start vanaf USB)
+After=local-fs.target systemd-udevd.service
+Before=getty@tty1.service
+ConditionPathIsMountPoint=/run/live/medium
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/radio-os/radio-storage firstboot
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

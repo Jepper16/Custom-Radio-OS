@@ -1,0 +1,90 @@
+#!/bin/bash
+# Bouwt de opstartbare Radio OS-image (out/radio-os-amd64.iso).
+#
+# Vereist: root op Debian (of in een Debian-container, zie tools/build-in-docker.sh)
+# met de pakketten: live-build debootstrap xorriso squashfs-tools isolinux
+# syslinux-common grub-efi-amd64-bin grub-pc-bin mtools dosfstools cpio
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+DIST="${DIST:-trixie}"
+MIRROR="${MIRROR:-http://deb.debian.org/debian/}"
+BUILD="${BUILD_DIR:-$ROOT/build}"
+OUT="$ROOT/out"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "build.sh moet als root draaien (live-build heeft root nodig)." >&2
+    exit 1
+fi
+
+echo "==> Radio OS bouwen ($DIST) in $BUILD"
+if [ -d "$BUILD" ]; then
+    (cd "$BUILD" && lb clean --purge >/dev/null 2>&1) || true
+    rm -rf "$BUILD"
+fi
+mkdir -p "$BUILD" "$OUT"
+cd "$BUILD"
+
+BOOT_OPTS="boot=live persistence quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3"
+BOOT_OPTS="$BOOT_OPTS vt.global_cursor_default=0 consoleblank=0 hostname=radio"
+
+lb config \
+    --mode debian \
+    --distribution "$DIST" \
+    --architectures amd64 \
+    --linux-flavours amd64 \
+    --archive-areas "main contrib non-free non-free-firmware" \
+    --mirror-bootstrap "$MIRROR" \
+    --mirror-chroot "$MIRROR" \
+    --mirror-binary "$MIRROR" \
+    --security true \
+    --updates true \
+    --apt-recommends false \
+    --firmware-chroot true \
+    --firmware-binary false \
+    --binary-images iso-hybrid \
+    --uefi-secure-boot enable \
+    --debian-installer none \
+    --memtest none \
+    --zsync false \
+    --bootappend-live "$BOOT_OPTS" \
+    --iso-application "Radio OS" \
+    --iso-publisher "Radio OS" \
+    --iso-volume "RADIO-OS"
+
+# live-config niet gebruiken: dat maakt een standaardgebruiker met sudo aan.
+echo "live-boot" > config/package-lists/live.list.chroot
+
+# Onze configuratie erin kopiëren
+cp "$ROOT"/live/package-lists/*.list.chroot config/package-lists/
+mkdir -p config/hooks/normal
+cp "$ROOT"/live/hooks/normal/*.hook.chroot config/hooks/normal/
+if [ -e /usr/lib/live/build/chroot_includes_after_packages ]; then
+    INC=config/includes.chroot_after_packages
+else
+    INC=config/includes.chroot
+fi
+mkdir -p "$INC"
+cp -a "$ROOT"/live/includes.chroot/. "$INC"/
+mkdir -p "$INC/usr/lib/radio-os/app"
+cp -a "$ROOT"/app/radio.py "$ROOT"/app/radio_os "$INC/usr/lib/radio-os/app/"
+find "$INC/usr/lib/radio-os/app" -name '__pycache__' -prune -exec rm -rf {} +
+
+# Opstartmenu verbergen: direct doorstarten naar de radio.
+cp -a /usr/share/live/build/bootloaders config/
+find config/bootloaders -name '*.cfg' -exec sed -i -E \
+    -e 's/^([[:space:]]*)timeout[[:space:]]+[0-9]+/\1timeout 1/' \
+    -e 's/^([[:space:]]*)prompt[[:space:]]+1/\1prompt 0/' {} +
+find config/bootloaders -name 'grub.cfg' -exec sh -c \
+    'printf "\nset timeout=0\nset timeout_style=hidden\n" >> "$1"' _ {} \;
+
+lb build 2>&1 | tee "$OUT/build.log"
+
+ISO="$(find "$BUILD" -maxdepth 1 -name '*.iso' | head -n1)"
+if [ -z "$ISO" ]; then
+    echo "Bouwen mislukt: geen ISO gevonden. Zie $OUT/build.log" >&2
+    exit 1
+fi
+mv "$ISO" "$OUT/radio-os-amd64.iso"
+(cd "$OUT" && sha256sum radio-os-amd64.iso > radio-os-amd64.iso.sha256)
+echo "==> Klaar: $OUT/radio-os-amd64.iso ($(du -h "$OUT/radio-os-amd64.iso" | cut -f1))"

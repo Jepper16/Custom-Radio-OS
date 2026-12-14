@@ -1,0 +1,13 @@
+[
+  {"name": "NPO Radio 1", "url": "https://icecast.omroep.nl/radio1-bb-mp3", "info": "Nieuws & sport"},
+  {"name": "NPO Radio 2", "url": "https://icecast.omroep.nl/radio2-bb-mp3", "info": "Muziek"},
+  {"name": "NPO 3FM", "url": "https://icecast.omroep.nl/3fm-bb-mp3", "info": "Pop & alternatief"},
+  {"name": "NPO Klassiek", "url": "https://icecast.omroep.nl/radio4-bb-mp3", "info": "Klassiek"},
+  {"name": "NPO Radio 5", "url": "https://icecast.omroep.nl/radio5-bb-mp3", "info": "Hits van toen"},
+  {"name": "Qmusic", "url": "https://icecast-qmusicnl-cdp.triple-it.nl/Qmusic_nl_live_96.mp3", "info": "Hits"},
+  {"name": "Radio 538", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO538.mp3", "info": "Hits"},
+  {"name": "Sky Radio", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/SKYRADIO.mp3", "info": "Non-stop muziek"},
+  {"name": "Radio 10", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO10.mp3", "info": "Hits van toen"},
+  {"name": "Radio Veronica", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/VERONICA.mp3", "info": "Classic rock & pop"},
+  {"name": "100% NL", "url": "https://stream.100p.nl/100pctnl.mp3", "info": "Nederlandstalig"}
+]

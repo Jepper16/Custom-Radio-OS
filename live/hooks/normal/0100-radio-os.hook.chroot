@@ -1,0 +1,42 @@
+#!/bin/sh
+# Radio OS: systeem dichttimmeren tot een radio.
+set -e
+
+# --- gebruiker 'radio' (login-shell = de radio-sessie, geen echte shell) ---
+groups=""
+for g in audio video input render; do
+    getent group "$g" >/dev/null && groups="$groups,$g"
+done
+if ! id radio >/dev/null 2>&1; then
+    useradd --create-home --shell /usr/lib/radio-os/session --groups "${groups#,}" radio
+fi
+usermod -p '*' radio          # inloggen met wachtwoord kan niet
+passwd -l root                # root vergrendeld: ook geen nood-shell
+touch /home/radio/.hushlogin
+chown radio:radio /home/radio/.hushlogin
+
+# --- taal en tijd ---
+sed -i 's/^# *\(nl_NL.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen
+update-locale LANG=nl_NL.UTF-8
+ln -sf /usr/share/zoneinfo/Europe/Amsterdam /etc/localtime
+echo "Europe/Amsterdam" > /etc/timezone
+
+# --- diensten ---
+systemctl enable NetworkManager.service systemd-timesyncd.service radio-os-storage.service
+systemctl set-default multi-user.target
+
+# Geen Ctrl+Alt+Del-herstart, geen debug-shell, geen slaapstand, geen extra consoles
+systemctl mask ctrl-alt-del.target debug-shell.service console-getty.service \
+    sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+# Geen welkomstteksten op het scherm
+: > /etc/motd
+: > /etc/issue
+: > /etc/issue.net
+
+chmod 0755 /usr/lib/radio-os/session /usr/lib/radio-os/install-to-disk /usr/lib/radio-os/radio-storage
+python3 -m compileall -q /usr/lib/radio-os/app || true
+
+# Handleidingen weg (kleinere image); licentiebestanden in /usr/share/doc blijven
+rm -rf /usr/share/man/* /usr/share/info/* || true

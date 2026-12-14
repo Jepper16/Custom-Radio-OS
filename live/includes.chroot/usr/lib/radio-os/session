@@ -1,0 +1,50 @@
+#!/bin/sh
+# Login-"shell" van de gebruiker 'radio'. Start de radio in een kiosk-compositor
+# (cage) en start hem opnieuw als hij stopt. Er komt nooit een opdrachtregel.
+
+[ "$(tty)" = "/dev/tty1" ] || exit 0
+
+export LANG=nl_NL.UTF-8
+export PYGAME_HIDE_SUPPORT_PROMPT=1
+export XDG_SESSION_TYPE=wayland
+export WLR_LIBINPUT_NO_DEVICES=1
+export XKB_DEFAULT_LAYOUT=us
+
+LOGDIR="$HOME/.cache/radio-os"
+mkdir -p "$LOGDIR"
+LOG="$LOGDIR/session.log"
+: > "$LOG"
+
+# Geluid: systeemvolume vol en niet gedempt; de radio-app regelt het volume zelf.
+(
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null; then
+      wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.0
+      break
+    fi
+    sleep 1
+  done
+) >/dev/null 2>&1 &
+
+APP=/usr/lib/radio-os/app/radio.py
+fails=0
+while true; do
+  start=$(date +%s)
+  if [ "$fails" -lt 3 ]; then
+    # normaal: cage met GPU-versnelling
+    SDL_VIDEODRIVER=wayland cage -- /usr/bin/python3 "$APP" >>"$LOG" 2>&1
+  elif [ "$fails" -lt 6 ]; then
+    # geen werkende GPU-driver: software-rendering
+    WLR_RENDERER=pixman SDL_VIDEODRIVER=wayland cage -- /usr/bin/python3 "$APP" >>"$LOG" 2>&1
+  else
+    # laatste redmiddel: direct op het framebuffer, zonder compositor
+    SDL_VIDEODRIVER=kmsdrm /usr/bin/python3 "$APP" >>"$LOG" 2>&1
+  fi
+  if [ $(( $(date +%s) - start )) -lt 15 ]; then
+    fails=$((fails + 1))
+  else
+    fails=0
+  fi
+  [ "$fails" -ge 9 ] && fails=0
+  sleep 1
+done

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Wordt via pkexec (polkit-actie org.radio-os.install) als root gestart door de radio-app.
+exec /usr/lib/radio-os/radio-storage install "$1"
