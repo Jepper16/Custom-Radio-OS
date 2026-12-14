@@ -1,0 +1,1458 @@
+"""Volledig-scherm radio-interface (pygame). Werkt met aanraakscherm, muis en toetsenbord."""
+
+import logging
+import math
+import os
+import queue
+import threading
+import time
+
+import pygame
+
+from . import player as P
+from . import stations as S
+from . import system as SYS
+
+log = logging.getLogger("radio.ui")
+
+VERSION = "1.0"
+
+# ------------------------------------------------------------------- kleuren
+BG = (14, 17, 22)
+PANEL = (26, 31, 39)
+PANEL_HI = (38, 45, 56)
+LINE = (52, 60, 72)
+TEXT = (238, 240, 244)
+MUTED = (150, 158, 170)
+ACCENT = (255, 138, 61)
+ACCENT_DIM = (120, 70, 38)
+GOOD = (94, 200, 120)
+BAD = (235, 87, 87)
+
+SLEEP_STEPS = [0, 15, 30, 60, 90]
+
+FONT_DIRS = ["/usr/share/fonts/truetype/dejavu"]
+
+
+# =================================================================== helpers
+class Fonts:
+    def __init__(self):
+        self.regular = self.bold = None
+        for d in FONT_DIRS:
+            r, b = os.path.join(d, "DejaVuSans.ttf"), os.path.join(d, "DejaVuSans-Bold.ttf")
+            if os.path.exists(r):
+                self.regular = r
+                self.bold = b if os.path.exists(b) else r
+                break
+        self._cache = {}
+        self._text_cache = {}
+
+    def get(self, size, bold=False):
+        key = (int(size), bold)
+        if key not in self._cache:
+            path = self.bold if bold else self.regular
+            self._cache[key] = pygame.font.Font(path, max(8, int(size)))
+        return self._cache[key]
+
+    def render(self, text, size, color, bold=False):
+        key = (text, int(size), color, bold)
+        surf = self._text_cache.get(key)
+        if surf is None:
+            if len(self._text_cache) > 600:
+                self._text_cache.clear()
+            surf = self.get(size, bold).render(text, True, color)
+            self._text_cache[key] = surf
+        return surf
+
+
+def ellipsize(font, text, max_w):
+    if font.size(text)[0] <= max_w:
+        return text
+    while text and font.size(text + "…")[0] > max_w:
+        text = text[:-1]
+    return text + "…"
+
+
+def wrap(font, text, max_w, max_lines):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if font.size(t)[0] <= max_w:
+            cur = t
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+            if len(lines) == max_lines:
+                break
+    if cur and len(lines) < max_lines:
+        lines.append(cur)
+    if len(lines) == max_lines and " ".join(lines) != " ".join(words):
+        lines[-1] = ellipsize(font, lines[-1] + " …", max_w)
+    return [ellipsize(font, l, max_w) for l in lines[:max_lines]]
+
+
+def blit_text(surf, fonts, text, size, color, pos, anchor="topleft", bold=False, max_w=None):
+    if max_w:
+        text = ellipsize(fonts.get(size, bold), text, max_w)
+    img = fonts.render(text, size, color, bold)
+    r = img.get_rect(**{anchor: pos})
+    surf.blit(img, r)
+    return r
+
+
+def draw_icon(surf, kind, rect, color):
+    cx, cy = rect.center
+    s = min(rect.w, rect.h) * 0.32
+    if kind == "play":
+        pts = [(cx - s * 0.7, cy - s), (cx - s * 0.7, cy + s), (cx + s, cy)]
+        pygame.draw.polygon(surf, color, pts)
+    elif kind == "stop":
+        pygame.draw.rect(surf, color, pygame.Rect(cx - s * 0.8, cy - s * 0.8, s * 1.6, s * 1.6),
+                         border_radius=int(s * 0.2))
+    elif kind in ("next", "prev"):
+        d = 1 if kind == "next" else -1
+        a = s * 0.9
+        for off in (-a * 0.55, a * 0.55):
+            x0 = cx + off * d - d * a * 0.55
+            pts = [(x0, cy - a * 0.8), (x0, cy + a * 0.8), (x0 + d * a * 1.1, cy)]
+            pygame.draw.polygon(surf, color, pts)
+    elif kind == "back":
+        w = max(3, int(s * 0.28))
+        pygame.draw.lines(surf, color, False,
+                          [(cx + s * 0.35, cy - s * 0.8), (cx - s * 0.45, cy), (cx + s * 0.35, cy + s * 0.8)], w)
+    elif kind == "plus" or kind == "minus":
+        w = max(3, int(s * 0.25))
+        pygame.draw.line(surf, color, (cx - s * 0.75, cy), (cx + s * 0.75, cy), w)
+        if kind == "plus":
+            pygame.draw.line(surf, color, (cx, cy - s * 0.75), (cx, cy + s * 0.75), w)
+    elif kind == "check":
+        w = max(3, int(s * 0.25))
+        pygame.draw.lines(surf, color, False,
+                          [(cx - s * 0.7, cy), (cx - s * 0.15, cy + s * 0.6), (cx + s * 0.8, cy - s * 0.6)], w)
+    elif kind == "cross":
+        w = max(3, int(s * 0.25))
+        pygame.draw.line(surf, color, (cx - s * 0.6, cy - s * 0.6), (cx + s * 0.6, cy + s * 0.6), w)
+        pygame.draw.line(surf, color, (cx - s * 0.6, cy + s * 0.6), (cx + s * 0.6, cy - s * 0.6), w)
+    elif kind in ("up", "down"):
+        d = -1 if kind == "up" else 1
+        pts = [(cx - s * 0.7, cy - d * s * 0.35), (cx + s * 0.7, cy - d * s * 0.35), (cx, cy + d * s * 0.5)]
+        pygame.draw.polygon(surf, color, pts)
+    elif kind == "lock":
+        bw, bh = s * 1.1, s * 0.85
+        body = pygame.Rect(cx - bw / 2, cy - bh / 2 + s * 0.25, bw, bh)
+        pygame.draw.arc(surf, color, pygame.Rect(cx - bw * 0.35, cy - s * 0.75, bw * 0.7, s * 1.1),
+                        0, math.pi, max(2, int(s * 0.15)))
+        pygame.draw.rect(surf, color, body, border_radius=max(1, int(s * 0.12)))
+
+
+def draw_signal(surf, rect, level, color, dim):
+    """Signaalsterkte als vier balkjes (level 0..4)."""
+    n = 4
+    gap = max(1, rect.w // 14)
+    bw = (rect.w - gap * (n - 1)) // n
+    for i in range(n):
+        h = rect.h * (i + 1) / n
+        r = pygame.Rect(rect.x + i * (bw + gap), rect.bottom - h, bw, h)
+        pygame.draw.rect(surf, color if i < level else dim, r, border_radius=max(1, bw // 4))
+
+
+class Button:
+    def __init__(self, rect, label="", action=None, icon=None, style="normal", enabled=True):
+        self.rect = pygame.Rect(rect)
+        self.label, self.action, self.icon, self.style, self.enabled = label, action, icon, style, enabled
+
+    def draw(self, surf, app, pressed=False):
+        bg = {"normal": PANEL_HI, "accent": ACCENT, "danger": BAD, "flat": None,
+              "ghost": PANEL}.get(self.style, PANEL_HI)
+        fg = BG if self.style in ("accent",) else TEXT
+        if not self.enabled:
+            fg = MUTED
+        if pressed and bg is not None:
+            bg = tuple(min(255, c + 30) for c in bg)
+        elif pressed:
+            bg = PANEL_HI
+        if bg is not None:
+            radius = self.rect.h // 2 if self.style == "accent" and self.rect.w == self.rect.h else app.u * 1.6
+            pygame.draw.rect(surf, bg, self.rect, border_radius=int(radius))
+        if self.icon and self.label:
+            ir = pygame.Rect(self.rect.x + app.u, self.rect.y, self.rect.h, self.rect.h)
+            draw_icon(surf, self.icon, ir, fg)
+            blit_text(surf, app.fonts, self.label, app.fs_normal, fg, (ir.right, self.rect.centery),
+                      "midleft", max_w=self.rect.right - ir.right - app.u)
+        elif self.icon:
+            draw_icon(surf, self.icon, self.rect, fg)
+        elif self.label:
+            blit_text(surf, app.fonts, self.label, app.fs_normal, fg, self.rect.center, "center",
+                      bold=self.style == "accent", max_w=self.rect.w - app.u)
+
+    def hit(self, pos):
+        return self.enabled and self.rect.collidepoint(pos)
+
+
+class ListView:
+    """Verticaal scrollende lijst. Rijen tekent de eigenaar via draw_row(surf, rect, item, i)."""
+
+    def __init__(self, rect, row_h, draw_row, on_tap):
+        self.rect = pygame.Rect(rect)
+        self.row_h = int(row_h)
+        self.draw_row, self.on_tap = draw_row, on_tap
+        self.items = []
+        self.offset = 0.0
+
+    def set_items(self, items):
+        self.items = list(items)
+        self.clamp()
+
+    def max_offset(self):
+        return max(0, len(self.items) * self.row_h - self.rect.h)
+
+    def clamp(self):
+        self.offset = max(0.0, min(self.offset, self.max_offset()))
+
+    def scroll(self, dy):
+        self.offset -= dy
+        self.clamp()
+
+    def ensure_visible(self, i):
+        top = i * self.row_h
+        if top < self.offset:
+            self.offset = top
+        elif top + self.row_h > self.offset + self.rect.h:
+            self.offset = top + self.row_h - self.rect.h
+        self.clamp()
+
+    def draw(self, surf):
+        old = surf.get_clip()
+        surf.set_clip(self.rect.clip(old) if old else self.rect)
+        first = int(self.offset // self.row_h)
+        y = self.rect.y - (self.offset - first * self.row_h)
+        i = first
+        while i < len(self.items) and y < self.rect.bottom:
+            self.draw_row(surf, pygame.Rect(self.rect.x, int(y), self.rect.w, self.row_h), self.items[i], i)
+            y += self.row_h
+            i += 1
+        surf.set_clip(old)
+        if self.max_offset() > 0:  # schuifbalkje
+            frac = self.rect.h / (len(self.items) * self.row_h)
+            bh = max(20, int(self.rect.h * frac))
+            by = self.rect.y + int((self.rect.h - bh) * (self.offset / self.max_offset()))
+            pygame.draw.rect(surf, LINE, (self.rect.right - 4, by, 3, bh), border_radius=2)
+
+    def tap(self, pos):
+        if not self.rect.collidepoint(pos):
+            return False
+        i = int((pos[1] - self.rect.y + self.offset) // self.row_h)
+        if 0 <= i < len(self.items):
+            row = pygame.Rect(self.rect.x, self.rect.y + i * self.row_h - int(self.offset), self.rect.w, self.row_h)
+            self.on_tap(i, self.items[i], pos, row)
+        return True
+
+
+class Keyboard:
+    LETTERS = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+    SYMBOLS = ["1234567890", "!@#$%^&*()", "-_=+;:'\"/", ".,?<>[]{}"]
+
+    def __init__(self, rect, on_key):
+        self.rect = pygame.Rect(rect)
+        self.on_key = on_key
+        self.shift = False
+        self.symbols = False
+        self.keys = []
+        self.layout()
+
+    def layout(self):
+        rows = self.SYMBOLS if self.symbols else self.LETTERS
+        nrows = len(rows) + 1
+        gap = max(3, self.rect.h // 60)
+        kh = (self.rect.h - gap * (nrows + 1)) / nrows
+        kw = (self.rect.w - gap * 11) / 10
+        self.keys = []
+        y = self.rect.y + gap
+        for ri, row in enumerate(rows):
+            keys = []  # (label, waarde, breedte-factor)
+            for c in row:
+                label = c.upper() if (self.shift and not self.symbols) else c
+                keys.append((label, label, 1.0))
+            if ri == len(rows) - 1:
+                if not self.symbols:
+                    keys.insert(0, ("⇧", "SHIFT", 1.5))
+                keys.append(("⌫", "BKSP", 1.5))
+            total = sum(k[2] for k in keys) * kw + (len(keys) - 1) * gap
+            x = self.rect.x + (self.rect.w - total) / 2
+            for label, val, mult in keys:
+                w = kw * mult
+                self.keys.append((pygame.Rect(x, y, w, kh), label, val))
+                x += w + gap
+            y += kh + gap
+        bottom = [("?123" if not self.symbols else "ABC", "MODE", 2.0), ("spatie", " ", 5.0),
+                  ("OK", "ENTER", 2.0)]
+        total = sum(b[2] for b in bottom) * kw + (len(bottom) - 1) * gap
+        x = self.rect.x + (self.rect.w - total) / 2
+        for label, val, mult in bottom:
+            w = kw * mult
+            self.keys.append((pygame.Rect(x, y, w, kh), label, val))
+            x += w + gap
+
+    def draw(self, surf, app, pressed_pos=None):
+        pygame.draw.rect(surf, PANEL, self.rect)
+        for r, label, val in self.keys:
+            special = val in ("SHIFT", "BKSP", "MODE", "ENTER")
+            col = ACCENT if val == "ENTER" else (PANEL_HI if not special else LINE)
+            if val == "SHIFT" and self.shift:
+                col = ACCENT_DIM
+            if pressed_pos and r.collidepoint(pressed_pos):
+                col = tuple(min(255, c + 40) for c in col)
+            pygame.draw.rect(surf, col, r, border_radius=int(app.u))
+            fg = BG if val == "ENTER" else TEXT
+            size = app.fs_normal if len(label) == 1 else app.fs_small
+            blit_text(surf, app.fonts, label, size, fg, r.center, "center", bold=val == "ENTER")
+
+    def tap(self, pos):
+        for r, label, val in self.keys:
+            if r.collidepoint(pos):
+                if val == "SHIFT":
+                    self.shift = not self.shift
+                    self.layout()
+                elif val == "MODE":
+                    self.symbols = not self.symbols
+                    self.layout()
+                else:
+                    self.on_key(val)
+                    if self.shift and len(val) == 1:
+                        self.shift = False
+                        self.layout()
+                return True
+        return self.rect.collidepoint(pos)
+
+
+# =================================================================== schermen
+class Screen:
+    def __init__(self, app):
+        self.app = app
+        self.buttons = []
+
+    def layout(self, w, h):
+        pass
+
+    def draw(self, surf):
+        pass
+
+    def tap(self, pos):
+        for b in self.buttons:
+            if b.hit(pos):
+                if b.action:
+                    b.action()
+                return True
+        return False
+
+    def drag(self, pos, dy):
+        pass
+
+    def key(self, ev):
+        return False
+
+    def text(self, t):
+        pass
+
+    def tick(self):
+        pass
+
+    def header(self, surf, title):
+        app = self.app
+        pygame.draw.rect(surf, PANEL, (0, 0, app.w, app.bar_h))
+        blit_text(surf, app.fonts, title, app.fs_large, TEXT, (app.bar_h + app.u, app.bar_h // 2),
+                  "midleft", bold=True, max_w=app.w - app.bar_h * 2)
+
+    def header_button(self, label, action):
+        """Knop rechts in de kopbalk, zo breed als de tekst."""
+        app = self.app
+        bw = app.fonts.get(app.fs_normal).size(label)[0] + app.u * 6
+        return Button((app.w - bw - app.u, app.u, bw, app.bar_h - app.u * 2), label, action)
+
+    def back_button(self):
+        app = self.app
+        return Button((app.u * 0.5, app.u * 0.5, app.bar_h - app.u, app.bar_h - app.u), icon="back",
+                      action=app.pop, style="flat")
+
+
+class MainScreen(Screen):
+    def layout(self, w, h):
+        app = self.app
+        u, bar = app.u, app.bar_h
+        self.landscape = w >= h * 1.1
+        nav_h = int(bar * 1.1)
+        body = pygame.Rect(0, bar, w, h - bar - nav_h)
+        if self.landscape:
+            self.np_rect = pygame.Rect(body.x + u * 2, body.y + u * 2, int(body.w * 0.56) - u * 3, body.h - u * 4)
+            list_rect = pygame.Rect(self.np_rect.right + u * 2, body.y + u * 2,
+                                    body.right - self.np_rect.right - u * 4, body.h - u * 4)
+        else:
+            self.np_rect = pygame.Rect(body.x + u * 2, body.y + u * 2, body.w - u * 4, int(body.h * 0.55))
+            list_rect = pygame.Rect(body.x + u * 2, self.np_rect.bottom + u * 2, body.w - u * 4,
+                                    body.bottom - self.np_rect.bottom - u * 4)
+        self.list = ListView(list_rect, max(app.fs_normal * 2.6, u * 9), self.draw_station, self.tap_station)
+        self.list.set_items(app.lib.stations)
+        r = self.np_rect
+        # bediening
+        big = int(min(r.w * 0.24, r.h * 0.26))
+        small = int(big * 0.72)
+        cy = r.y + int(r.h * 0.62)
+        self.btn_play = Button((r.centerx - big // 2, cy - big // 2, big, big), icon="play",
+                               action=app.toggle_play, style="accent")
+        self.btn_prev = Button((r.centerx - big // 2 - u * 3 - small, cy - small // 2, small, small),
+                               icon="prev", action=lambda: app.step_station(-1), style="ghost")
+        self.btn_next = Button((r.centerx + big // 2 + u * 3, cy - small // 2, small, small),
+                               icon="next", action=lambda: app.step_station(1), style="ghost")
+        vb = int(small * 0.8)
+        vy = r.bottom - vb - u
+        self.btn_vdown = Button((r.x + u * 2, vy, vb, vb), icon="minus", action=lambda: app.change_volume(-5))
+        self.btn_vup = Button((r.right - u * 2 - vb, vy, vb, vb), icon="plus", action=lambda: app.change_volume(5))
+        self.vol_rect = pygame.Rect(self.btn_vdown.rect.right + u * 2, vy + vb // 2 - u,
+                                    self.btn_vup.rect.x - self.btn_vdown.rect.right - u * 4, u * 2)
+        # navigatie onderaan
+        labels = [("Zoeken", lambda: app.push(SearchScreen(app))),
+                  ("Slaaptimer", app.cycle_sleep),
+                  ("Instellingen", lambda: app.push(SettingsScreen(app)))]
+        bw = (w - u * 2 * (len(labels) + 1)) / len(labels)
+        ny = h - nav_h + u
+        self.nav = [Button((u * 2 + i * (bw + u * 2), ny, bw, nav_h - u * 2), lbl, act)
+                    for i, (lbl, act) in enumerate(labels)]
+        self.buttons = [self.btn_play, self.btn_prev, self.btn_next, self.btn_vdown, self.btn_vup] + self.nav
+
+    def draw_station(self, surf, rect, st, i):
+        app = self.app
+        playing = app.current_url == st["url"]
+        inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
+        pygame.draw.rect(surf, PANEL_HI if playing else PANEL, inner, border_radius=int(app.u * 1.2))
+        if playing:
+            pygame.draw.rect(surf, ACCENT, (inner.x, inner.y + app.u, app.u * 0.6, inner.h - app.u * 2),
+                             border_radius=3)
+        x = inner.x + app.u * 2
+        maxw = inner.w - app.u * 3
+        if st.get("info"):
+            blit_text(surf, app.fonts, st["name"], app.fs_normal, ACCENT if playing else TEXT,
+                      (x, inner.centery + 1), "bottomleft", bold=True, max_w=maxw)
+            blit_text(surf, app.fonts, st["info"], app.fs_small, MUTED, (x, inner.centery + 2),
+                      "topleft", max_w=maxw)
+        else:
+            blit_text(surf, app.fonts, st["name"], app.fs_normal, ACCENT if playing else TEXT,
+                      (x, inner.centery), "midleft", bold=True, max_w=maxw)
+
+    def tap_station(self, i, st, pos, row):
+        self.app.play_station(st)
+
+    def tap(self, pos):
+        if self.vol_rect.inflate(0, self.app.u * 4).collidepoint(pos):
+            frac = (pos[0] - self.vol_rect.x) / max(1, self.vol_rect.w)
+            self.app.set_volume(round(frac * 20) * 5)
+            return True
+        if super().tap(pos):
+            return True
+        return self.list.tap(pos)
+
+    def drag(self, pos, dy):
+        if self.list.rect.collidepoint(pos):
+            self.list.scroll(dy)
+
+    def tick(self):
+        if self.list.items != self.app.lib.stations:
+            self.list.set_items(self.app.lib.stations)
+
+    def draw(self, surf):
+        app = self.app
+        u = app.u
+        # bovenbalk
+        pygame.draw.rect(surf, PANEL, (0, 0, app.w, app.bar_h))
+        kind, name = app.net
+        if kind == "wifi":
+            net, col = f"Wifi: {name}", MUTED
+        elif kind == "ethernet":
+            net, col = "Kabel verbonden", MUTED
+        else:
+            net, col = "Geen netwerk", BAD
+        blit_text(surf, app.fonts, net, app.fs_small, col, (u * 2, app.bar_h // 2), "midleft",
+                  max_w=app.w * 0.4)
+        blit_text(surf, app.fonts, time.strftime("%H:%M"), app.fs_large, TEXT,
+                  (app.w - u * 2, app.bar_h // 2), "midright", bold=True)
+        if app.sleep_until:
+            mins = max(0, int((app.sleep_until - time.monotonic() + 59) // 60))
+            blit_text(surf, app.fonts, f"Slaaptimer: {mins} min", app.fs_small, ACCENT,
+                      (app.w // 2, app.bar_h // 2), "center")
+
+        # 'nu speelt'-paneel
+        r = self.np_rect
+        pygame.draw.rect(surf, PANEL, r, border_radius=int(u * 2))
+        tx, tw = r.x + u * 3, r.w - u * 6
+        y = r.y + u * 2.5
+        name = app.current_name or "Kies een zender"
+        title_size = app.fs_huge if app.fonts.get(app.fs_huge, True).size(name)[0] <= tw else app.fs_large
+        rr = blit_text(surf, app.fonts, name, title_size, TEXT, (tx, y), bold=True, max_w=tw)
+        y = rr.bottom + u
+        state = app.player.state
+        if state == P.PLAYING:
+            status, scol = "Speelt", GOOD
+        elif state in (P.CONNECTING, P.BUFFERING):
+            status, scol = "Verbinden…" if state == P.CONNECTING else "Bufferen…", ACCENT
+        elif state == P.ERROR:
+            status, scol = app.player.error or "Fout", BAD
+        else:
+            status, scol = ("Gestopt" if app.current_name else "Tik op een zender om te luisteren"), MUTED
+        rr = blit_text(surf, app.fonts, status, app.fs_small, scol, (tx, y), max_w=tw)
+        y = rr.bottom + u
+        if app.player.title:
+            font = app.fonts.get(app.fs_normal)
+            for line in wrap(font, app.player.title, tw, 2):
+                rr = blit_text(surf, app.fonts, line, app.fs_normal, TEXT, (tx, y))
+                y = rr.bottom
+        # knoppen
+        playing = app.player.want_url is not None
+        self.btn_play.icon = "stop" if playing else "play"
+        for b in (self.btn_prev, self.btn_play, self.btn_next, self.btn_vdown, self.btn_vup):
+            b.draw(surf, app, app.pressed(b.rect))
+        # volume
+        vr = self.vol_rect
+        pygame.draw.rect(surf, LINE, vr, border_radius=u)
+        fill = vr.copy()
+        fill.w = int(vr.w * app.player.volume / 100)
+        pygame.draw.rect(surf, ACCENT, fill, border_radius=u)
+        pygame.draw.circle(surf, TEXT, (fill.right, vr.centery), int(u * 1.6))
+        blit_text(surf, app.fonts, f"Volume {app.player.volume}%", app.fs_small, MUTED,
+                  (vr.centerx, vr.y - u * 0.8), "midbottom")
+
+        # zenderlijst
+        self.list.draw(surf)
+        if not self.list.items:
+            blit_text(surf, app.fonts, "Nog geen zenders – gebruik Zoeken", app.fs_small, MUTED,
+                      self.list.rect.center, "center")
+        for b in self.nav:
+            b.draw(surf, app, app.pressed(b.rect))
+
+
+class SearchScreen(Screen):
+    def __init__(self, app):
+        super().__init__(app)
+        self.query = ""
+        self.results = []
+        self.message = "Typ een naam of kies ‘Populair in Nederland’"
+        self.show_kb = True
+
+    def layout(self, w, h):
+        app = self.app
+        u, bar = app.u, app.bar_h
+        self.back = self.back_button()
+        go_w = app.fonts.get(app.fs_normal, True).size("Zoek")[0] + u * 6
+        self.field = pygame.Rect(bar, u, w - bar - go_w - u * 3, bar - u * 2)
+        self.btn_go = Button((self.field.right + u * 2, u, go_w, bar - u * 2), "Zoek", self.do_search,
+                             style="accent")
+        self.btn_pop = Button((u * 2, bar + u, u * 30, bar - u * 2), "Populair in Nederland",
+                              lambda: self.run(lambda: S.popular("NL"), "Populair in Nederland"))
+        self.btn_pop.rect.w = min(int(w * 0.48), self.btn_pop.rect.w * 2)
+        self.btn_pop_be = Button((self.btn_pop.rect.right + u * 2, bar + u, self.btn_pop.rect.w, bar - u * 2),
+                                 "Populair in België",
+                                 lambda: self.run(lambda: S.popular("BE"), "Populair in België"))
+        top = bar * 2 + u
+        kb_h = int(h * 0.45)
+        self.kb = Keyboard((0, h - kb_h, w, kb_h), self.on_kb)
+        bottom = h - kb_h if self.show_kb else h
+        self.msg_y = top + u
+        self.list = ListView((u * 2, top + app.fs_small + u * 3, w - u * 4, bottom - top - app.fs_small - u * 4),
+                             max(app.fs_normal * 2.6, u * 9), self.draw_row, self.tap_row)
+        self.list.set_items(self.results)
+        self.buttons = [self.back, self.btn_go, self.btn_pop, self.btn_pop_be]
+
+    def draw_row(self, surf, rect, st, i):
+        app = self.app
+        inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
+        playing = app.current_url == st["url"]
+        pygame.draw.rect(surf, PANEL_HI if playing else PANEL, inner, border_radius=int(app.u * 1.2))
+        add = pygame.Rect(inner.right - inner.h, inner.y, inner.h, inner.h)
+        fav = app.lib.index_of(st["url"]) >= 0
+        draw_icon(surf, "check" if fav else "plus", add.inflate(-app.u, -app.u), GOOD if fav else ACCENT)
+        x, maxw = inner.x + app.u * 2, inner.w - inner.h - app.u * 3
+        blit_text(surf, app.fonts, st["name"], app.fs_normal, ACCENT if playing else TEXT,
+                  (x, inner.centery + 1), "bottomleft", bold=True, max_w=maxw)
+        blit_text(surf, app.fonts, st.get("info", ""), app.fs_small, MUTED, (x, inner.centery + 2),
+                  "topleft", max_w=maxw)
+
+    def tap_row(self, i, st, pos, row):
+        app = self.app
+        if pos[0] > row.right - row.h:
+            if app.lib.add(st):
+                app.toast(f"{st['name']} toegevoegd aan je zenders")
+            else:
+                app.toast("Staat al in je zenders")
+        else:
+            app.play_station(st)
+
+    def on_kb(self, val):
+        if val == "BKSP":
+            self.query = self.query[:-1]
+        elif val == "ENTER":
+            self.do_search()
+        else:
+            self.query += val
+
+    def set_kb(self, show):
+        if show != self.show_kb:
+            self.show_kb = show
+            self.layout(self.app.w, self.app.h)
+
+    def do_search(self):
+        q = self.query.strip()
+        if q:
+            self.run(lambda: S.search(q), f"Resultaten voor ‘{q}’")
+
+    def run(self, fn, label):
+        self.set_kb(False)
+        self.message = "Zoeken…"
+
+        def done(res, err):
+            if err:
+                self.message = "Zoeken mislukt – is er internet?"
+                self.results = []
+            else:
+                self.results = res
+                self.message = f"{label}: {len(res)} zenders  (tik = luisteren, + = bewaren)"
+            self.list.offset = 0
+            self.list.set_items(self.results)
+
+        self.app.run_bg(fn, done, busy="Zoeken…")
+
+    def tap(self, pos):
+        if self.field.collidepoint(pos):
+            self.set_kb(True)
+            return True
+        if super().tap(pos):
+            return True
+        if self.show_kb and self.kb.tap(pos):
+            return True
+        return self.list.tap(pos)
+
+    def drag(self, pos, dy):
+        self.list.scroll(dy)
+
+    def key(self, ev):
+        if ev.key == pygame.K_BACKSPACE:
+            self.query = self.query[:-1]
+            return True
+        if ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.do_search()
+            return True
+        return False
+
+    def text(self, t):
+        self.query += t
+
+    def draw(self, surf):
+        app = self.app
+        pygame.draw.rect(surf, PANEL, (0, 0, app.w, app.bar_h))
+        self.back.draw(surf, app, app.pressed(self.back.rect))
+        pygame.draw.rect(surf, PANEL_HI, self.field, border_radius=int(app.u * 1.2))
+        shown = self.query + ("|" if self.show_kb and int(time.time() * 2) % 2 else "")
+        blit_text(surf, app.fonts, shown or "Zendernaam…", app.fs_normal, TEXT if self.query else MUTED,
+                  (self.field.x + app.u * 2, self.field.centery), "midleft", max_w=self.field.w - app.u * 4)
+        for b in self.buttons[1:]:
+            b.draw(surf, app, app.pressed(b.rect))
+        blit_text(surf, app.fonts, self.message, app.fs_small, MUTED, (app.u * 2, self.msg_y),
+                  max_w=app.w - app.u * 4)
+        self.list.draw(surf)
+        if self.show_kb:
+            self.kb.draw(surf, app, app.press_pos)
+
+
+class MenuScreen(Screen):
+    """Basis voor schermen die uit een lijst grote menu-rijen bestaan."""
+    title = ""
+
+    def rows(self):
+        return []  # lijst van dicts: label, sub, action, style
+
+    def layout(self, w, h):
+        app = self.app
+        self.back = self.back_button()
+        self.buttons = [self.back]
+        self.list = ListView((app.u * 2, app.bar_h + app.u * 2, w - app.u * 4, h - app.bar_h - app.u * 3),
+                             max(app.fs_normal * 2.8, app.u * 10), self.draw_row, self.tap_row)
+        self.list.set_items(self.rows())
+
+    def tick(self):
+        rows = self.rows()
+        if [r.get("label") for r in rows] != [r.get("label") for r in self.list.items] or \
+                [r.get("sub") for r in rows] != [r.get("sub") for r in self.list.items]:
+            self.list.set_items(rows)
+
+    def draw_row(self, surf, rect, row, i):
+        app = self.app
+        inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
+        pressed = app.pressed(inner) and not app.dragging
+        pygame.draw.rect(surf, PANEL_HI if pressed else PANEL, inner, border_radius=int(app.u * 1.2))
+        col = {"danger": BAD, "accent": ACCENT}.get(row.get("style"), TEXT)
+        x, maxw = inner.x + app.u * 2.5, inner.w - app.u * 5
+        if row.get("sub"):
+            blit_text(surf, app.fonts, row["label"], app.fs_normal, col, (x, inner.centery + 1),
+                      "bottomleft", bold=True, max_w=maxw)
+            blit_text(surf, app.fonts, row["sub"], app.fs_small, MUTED, (x, inner.centery + 2),
+                      "topleft", max_w=maxw)
+        else:
+            blit_text(surf, app.fonts, row["label"], app.fs_normal, col, (x, inner.centery), "midleft",
+                      bold=True, max_w=maxw)
+
+    def tap_row(self, i, row, pos, rect):
+        if row.get("action"):
+            row["action"]()
+
+    def tap(self, pos):
+        return super().tap(pos) or self.list.tap(pos)
+
+    def drag(self, pos, dy):
+        self.list.scroll(dy)
+
+    def draw(self, surf):
+        self.header(surf, self.title)
+        self.back.draw(surf, self.app, self.app.pressed(self.back.rect))
+        self.list.draw(surf)
+
+
+class SettingsScreen(MenuScreen):
+    title = "Instellingen"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.install_ok = False
+        app.run_bg(SYS.can_install, lambda res, err: setattr(self, "install_ok", bool(res)))
+
+    def rows(self):
+        app = self.app
+        kind, name = app.net
+        ip = app.ip
+        if kind == "wifi":
+            net = f"Verbonden met {name}" + (f" · {ip}" if ip else "")
+        elif kind == "ethernet":
+            net = "Kabel verbonden" + (f" · {ip}" if ip else "")
+        else:
+            net = "Niet verbonden"
+        rot = app.lib.state.get("rotation", 0)
+        rows = [
+            {"label": "Wifi", "sub": net, "action": lambda: app.push(WifiScreen(app))},
+            {"label": "Zenders beheren", "sub": f"{len(app.lib.stations)} zenders · volgorde en verwijderen",
+             "action": lambda: app.push(ManageScreen(app))},
+            {"label": "Scherm draaien", "sub": f"Nu {rot}°", "action": app.rotate},
+            {"label": "Automatisch afspelen bij aanzetten",
+             "sub": "Aan" if app.lib.state.get("autoplay", True) else "Uit", "action": self.toggle_autoplay},
+        ]
+        if self.install_ok:
+            rows.append({"label": "Installeren op deze computer",
+                         "sub": "Radio OS vast op de interne schijf zetten", "style": "accent",
+                         "action": lambda: app.push(InstallScreen(app))})
+        rows += [
+            {"label": "Herstarten", "action": lambda: app.confirm(
+                "Herstarten?", "De radio start opnieuw op.", "Herstarten", SYS.reboot)},
+            {"label": "Uitzetten", "style": "danger", "action": lambda: app.confirm(
+                "Uitzetten?", "De computer wordt uitgeschakeld.", "Uitzetten", app.shutdown_power)},
+            {"label": f"Radio OS {VERSION}", "sub": "Alleen radio – verder niets."},
+        ]
+        return rows
+
+    def toggle_autoplay(self):
+        st = self.app.lib.state
+        st["autoplay"] = not st.get("autoplay", True)
+        self.app.lib.save_state()
+
+
+class ManageScreen(MenuScreen):
+    title = "Zenders beheren"
+
+    def layout(self, w, h):
+        super().layout(w, h)
+        self.btn_reset = self.header_button("Standaardlijst", self.reset)
+        self.buttons.append(self.btn_reset)
+
+    def rows(self):
+        return [{"label": s["name"], "sub": s.get("info", ""), "url": s["url"]} for s in self.app.lib.stations]
+
+    def reset(self):
+        self.app.confirm("Standaardlijst terugzetten?", "Je eigen zenders worden vervangen door de standaardlijst.",
+                         "Terugzetten", self.app.lib.reset_defaults)
+
+    def draw_row(self, surf, rect, row, i):
+        super().draw_row(surf, rect, row, i)
+        app = self.app
+        inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
+        for j, icon in enumerate(("up", "down", "cross")):
+            b = pygame.Rect(inner.right - inner.h * (3 - j), inner.y, inner.h, inner.h).inflate(-app.u, -app.u)
+            pygame.draw.rect(surf, PANEL_HI, b, border_radius=int(app.u))
+            draw_icon(surf, icon, b, BAD if icon == "cross" else TEXT)
+
+    def tap_row(self, i, row, pos, rect):
+        app = self.app
+        rel = rect.right - pos[0]
+        if rel < rect.h * 3:
+            which = 2 - int(rel // rect.h)
+            if which == 0:
+                app.lib.move(i, -1)
+            elif which == 1:
+                app.lib.move(i, 1)
+            else:
+                app.confirm("Zender verwijderen?", row["label"], "Verwijderen", lambda: app.lib.remove(i))
+
+    def draw(self, surf):
+        super().draw(surf)
+        self.btn_reset.draw(surf, self.app, self.app.pressed(self.btn_reset.rect))
+
+
+class WifiScreen(MenuScreen):
+    title = "Wifi"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.nets = []
+        self.status = "Netwerken zoeken…"
+        self.scan()
+
+    def layout(self, w, h):
+        super().layout(w, h)
+        self.btn_scan = self.header_button("Opnieuw zoeken", self.scan)
+        self.buttons.append(self.btn_scan)
+
+    def scan(self):
+        self.status = "Netwerken zoeken…"
+
+        def done(res, err):
+            if err:
+                self.status = f"Zoeken mislukt: {err}"
+                self.nets = []
+            else:
+                self.nets = res
+                self.status = "Tik op een netwerk om te verbinden" if res else "Geen netwerken gevonden"
+
+        self.app.run_bg(SYS.wifi_scan, done)
+
+    def rows(self):
+        rows = [{"label": self.status, "info": True}]
+        for n in self.nets:
+            sub = ("Verbonden · " if n["active"] else "") + ("Beveiligd" if n["secure"] else "Open netwerk")
+            rows.append({"label": n["ssid"], "sub": sub, "net": n,
+                         "style": "accent" if n["active"] else None})
+        return rows
+
+    def draw_row(self, surf, rect, row, i):
+        app = self.app
+        if row.get("info"):
+            blit_text(surf, app.fonts, row["label"], app.fs_small, MUTED, (rect.x + app.u, rect.centery),
+                      "midleft", max_w=rect.w - app.u * 2)
+            return
+        super().draw_row(surf, rect, row, i)
+        inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
+        n = row["net"]
+        sig = pygame.Rect(0, 0, app.u * 4, app.u * 3.2)
+        sig.midright = (inner.right - app.u * 2, inner.centery)
+        draw_signal(surf, sig, min(4, 1 + n["signal"] // 25), TEXT, LINE)
+        if n["secure"]:
+            draw_icon(surf, "lock", pygame.Rect(sig.x - app.u * 9, inner.centery - app.u * 4, app.u * 8, app.u * 8),
+                      MUTED)
+
+    def tap_row(self, i, row, pos, rect):
+        app = self.app
+        n = row.get("net")
+        if not n:
+            return
+        ssid = n["ssid"]
+        if n["active"]:
+            app.confirm("Netwerk vergeten?", f"De verbinding met {ssid} wordt verbroken en het wachtwoord gewist.",
+                        "Vergeten", lambda: app.run_bg(lambda: SYS.wifi_forget(ssid), lambda r, e: self.scan(),
+                                                       busy="Bezig…"))
+            return
+        if n["secure"]:
+            def check(known, err):
+                if known:
+                    self.connect(ssid, None)
+                else:
+                    app.push(TextInputScreen(app, f"Wachtwoord voor {ssid}", secret=True,
+                                             on_ok=lambda pw: self.connect(ssid, pw)))
+            app.run_bg(lambda: SYS.wifi_known(ssid), check)
+        else:
+            self.connect(ssid, None)
+
+    def connect(self, ssid, password):
+        app = self.app
+
+        def done(res, err):
+            ok, msg = res if res else (False, str(err))
+            app.toast(msg, bad=not ok)
+            if ok:
+                app.refresh_net()
+            self.scan()
+
+        app.run_bg(lambda: SYS.wifi_connect(ssid, password), done, busy=f"Verbinden met {ssid}…")
+
+    def draw(self, surf):
+        super().draw(surf)
+        self.btn_scan.draw(surf, self.app, self.app.pressed(self.btn_scan.rect))
+
+
+class TextInputScreen(Screen):
+    def __init__(self, app, title, secret=False, on_ok=None):
+        super().__init__(app)
+        self.title, self.secret, self.on_ok = title, secret, on_ok
+        self.value = ""
+        self.reveal = False
+
+    def layout(self, w, h):
+        app = self.app
+        self.back = self.back_button()
+        kb_h = int(h * 0.5)
+        self.kb = Keyboard((0, h - kb_h, w, kb_h), self.on_kb)
+        fy = app.bar_h + (h - kb_h - app.bar_h) // 2 - app.bar_h // 2
+        self.field = pygame.Rect(app.u * 3, fy, w - app.u * 34, app.bar_h)
+        self.btn_eye = Button((self.field.right + app.u * 2, fy, app.u * 28, app.bar_h), "Toon", self.toggle)
+        self.buttons = [self.back, self.btn_eye]
+
+    def toggle(self):
+        self.reveal = not self.reveal
+
+    def on_kb(self, val):
+        if val == "BKSP":
+            self.value = self.value[:-1]
+        elif val == "ENTER":
+            self.submit()
+        else:
+            self.value += val
+
+    def submit(self):
+        self.app.pop()
+        if self.on_ok:
+            self.on_ok(self.value)
+
+    def tap(self, pos):
+        return super().tap(pos) or self.kb.tap(pos)
+
+    def key(self, ev):
+        if ev.key == pygame.K_BACKSPACE:
+            self.value = self.value[:-1]
+            return True
+        if ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.submit()
+            return True
+        return False
+
+    def text(self, t):
+        self.value += t
+
+    def draw(self, surf):
+        app = self.app
+        self.header(surf, self.title)
+        self.back.draw(surf, app, app.pressed(self.back.rect))
+        pygame.draw.rect(surf, PANEL_HI, self.field, border_radius=int(app.u * 1.2))
+        shown = self.value if (self.reveal or not self.secret) else "•" * len(self.value)
+        cursor = "|" if int(time.time() * 2) % 2 else ""
+        blit_text(surf, app.fonts, shown + cursor, app.fs_large, TEXT,
+                  (self.field.x + app.u * 2, self.field.centery), "midleft", max_w=self.field.w - app.u * 4)
+        self.btn_eye.label = "Verberg" if self.reveal else "Toon"
+        self.btn_eye.draw(surf, app, app.pressed(self.btn_eye.rect))
+        self.kb.draw(surf, app, app.press_pos)
+
+
+class InstallScreen(MenuScreen):
+    title = "Installeren op deze computer"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.phase = "choose"   # choose / running / done / error
+        self.targets = []
+        self.progress = 0.0
+        self.detail = "Schijven zoeken…"
+        self.proc = None
+        self.lines = queue.Queue()
+        self.done_btn = None
+        app.run_bg(SYS.install_targets, self.got_targets)
+
+    def got_targets(self, res, err):
+        self.targets = res or []
+        self.detail = ("Kies de schijf waarop Radio OS geïnstalleerd wordt. ALLES op die schijf wordt gewist "
+                       "(ook Windows)." if self.targets else "Geen geschikte interne schijf gevonden.")
+
+    def rows(self):
+        if self.phase != "choose":
+            return []
+        rows = [{"label": self.detail, "info": True}]
+        for t in self.targets:
+            rows.append({"label": t["model"], "sub": f"{t['dev']} · {SYS.human_size(t['size'])}"
+                         + (f" · {t['tran'].upper()}" if t["tran"] else ""), "target": t})
+        return rows
+
+    def draw_row(self, surf, rect, row, i):
+        if row.get("info"):
+            app = self.app
+            font = app.fonts.get(app.fs_small)
+            y = rect.y + app.u
+            for line in wrap(font, row["label"], rect.w - app.u * 2, 2):
+                y = blit_text(surf, app.fonts, line, app.fs_small, ACCENT, (rect.x + app.u, y)).bottom
+            return
+        super().draw_row(surf, rect, row, i)
+
+    def tap_row(self, i, row, pos, rect):
+        t = row.get("target")
+        if t:
+            self.app.confirm("Weet je het zeker?",
+                             f"Alle gegevens op {t['model']} ({SYS.human_size(t['size'])}) worden definitief "
+                             "gewist en vervangen door Radio OS.", "Wissen en installeren",
+                             lambda: self.start(t), danger=True)
+
+    def start(self, t):
+        self.phase = "running"
+        self.detail = "Bezig met kopiëren…"
+        self.list.set_items([])
+        try:
+            self.proc = SYS.start_install(t["dev"])
+        except OSError as exc:
+            self.phase, self.detail = "error", str(exc)
+            return
+
+        def reader(proc):
+            for line in proc.stdout:
+                self.lines.put(line.strip())
+            self.lines.put(("EXIT", proc.wait()))
+
+        threading.Thread(target=reader, args=(self.proc,), daemon=True).start()
+
+    def tick(self):
+        super().tick()
+        while True:
+            try:
+                line = self.lines.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(line, tuple):
+                if line[1] == 0 and self.phase == "running":
+                    self.phase = "done"
+                elif self.phase == "running":
+                    self.phase = "error"
+                    if self.detail.startswith("Bezig"):
+                        self.detail = f"Installatie mislukt (code {line[1]})"
+            elif line.startswith("PROGRESS "):
+                try:
+                    self.progress = float(line.split()[1]) / 100.0
+                except ValueError:
+                    pass
+            elif line.startswith("STEP "):
+                self.detail = line[5:]
+            elif line.startswith("ERROR "):
+                self.detail = line[6:]
+            elif line == "DONE":
+                self.phase = "done"
+
+    def key(self, ev):
+        return self.phase == "running" and ev.key == pygame.K_ESCAPE
+
+    def tap(self, pos):
+        if self.phase == "running":
+            return True
+        if self.phase == "done" and self.done_btn and self.done_btn.hit(pos):
+            self.done_btn.action()
+            return True
+        return super().tap(pos)
+
+    def draw(self, surf):
+        super().draw(surf)
+        app = self.app
+        if self.phase == "choose":
+            return
+        cx, cy = app.w // 2, app.h // 2
+        if self.phase == "running":
+            blit_text(surf, app.fonts, self.detail, app.fs_normal, TEXT, (cx, cy - app.u * 6), "center",
+                      max_w=app.w - app.u * 4)
+            bar = pygame.Rect(app.u * 6, cy, app.w - app.u * 12, app.u * 3)
+            pygame.draw.rect(surf, LINE, bar, border_radius=app.u)
+            fill = bar.copy()
+            fill.w = int(bar.w * self.progress)
+            pygame.draw.rect(surf, ACCENT, fill, border_radius=app.u)
+            blit_text(surf, app.fonts, f"{int(self.progress * 100)}%  –  niet uitzetten!", app.fs_small, MUTED,
+                      (cx, bar.bottom + app.u * 3), "center")
+        elif self.phase == "done":
+            blit_text(surf, app.fonts, "Installatie voltooid", app.fs_large, GOOD, (cx, cy - app.u * 10),
+                      "center", bold=True)
+            blit_text(surf, app.fonts, "Zet de computer uit, haal de USB-stick eruit en zet hem weer aan.",
+                      app.fs_small, TEXT, (cx, cy - app.u * 3), "center", max_w=app.w - app.u * 4)
+            self.done_btn = Button((cx - app.u * 15, cy + app.u * 3, app.u * 30, app.bar_h), "Uitzetten",
+                                   app.shutdown_power, style="accent")
+            self.done_btn.draw(surf, app, app.pressed(self.done_btn.rect))
+        else:
+            blit_text(surf, app.fonts, "Installatie mislukt", app.fs_large, BAD, (cx, cy - app.u * 6),
+                      "center", bold=True)
+            blit_text(surf, app.fonts, self.detail, app.fs_small, TEXT, (cx, cy), "center",
+                      max_w=app.w - app.u * 4)
+
+
+# =================================================================== dialogen
+class Dialog:
+    def __init__(self, app, title, message, buttons):
+        self.app, self.title, self.message = app, title, message
+        self.spec = buttons
+        self.layout(app.w, app.h)
+
+    def layout(self, w, h):
+        app = self.app
+        dw = min(w - app.u * 6, app.u * 90)
+        font = app.fonts.get(app.fs_small)
+        self.lines = wrap(font, self.message, dw - app.u * 6, 4)
+        dh = app.fs_large + len(self.lines) * (app.fs_small * 1.4) + app.bar_h + app.u * 12
+        self.rect = pygame.Rect((w - dw) // 2, (h - dh) // 2, dw, dh)
+        n = len(self.spec)
+        bw = (dw - app.u * 3 * (n + 1)) / n
+        by = self.rect.bottom - app.bar_h - app.u * 3
+        self.buttons = []
+        for i, (label, action, style) in enumerate(self.spec):
+            def act(a=action):
+                self.app.dialog = None
+                if a:
+                    a()
+            self.buttons.append(Button((self.rect.x + app.u * 3 + i * (bw + app.u * 3), by, bw, app.bar_h),
+                                       label, act, style=style))
+
+    def draw(self, surf):
+        app = self.app
+        shade = pygame.Surface((app.w, app.h), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 170))
+        surf.blit(shade, (0, 0))
+        pygame.draw.rect(surf, PANEL, self.rect, border_radius=int(app.u * 2))
+        pygame.draw.rect(surf, LINE, self.rect, 2, border_radius=int(app.u * 2))
+        y = self.rect.y + app.u * 3
+        y = blit_text(surf, app.fonts, self.title, app.fs_large, TEXT, (self.rect.x + app.u * 3, y),
+                      bold=True, max_w=self.rect.w - app.u * 6).bottom + app.u * 2
+        for line in self.lines:
+            y = blit_text(surf, app.fonts, line, app.fs_small, MUTED, (self.rect.x + app.u * 3, y)).bottom + 4
+        for b in self.buttons:
+            b.draw(surf, app, app.pressed(b.rect))
+
+    def tap(self, pos):
+        for b in self.buttons:
+            if b.hit(pos):
+                b.action()
+                return
+
+
+# =================================================================== app
+class App:
+    def __init__(self, windowed=False, size=None):
+        os.environ.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+        pygame.init()
+        pygame.display.set_caption("Radio")
+        self.lib = S.Library()
+        flags = 0
+        if windowed:
+            self.display = pygame.display.set_mode(size or (1024, 600), pygame.RESIZABLE)
+        else:
+            self.display = pygame.display.set_mode((0, 0), pygame.FULLSCREEN | flags)
+        pygame.key.set_repeat(400, 60)
+        self.fonts = Fonts()
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+        self.player = P.Player(os.path.join(runtime, "radio-os-mpv.sock"),
+                               volume=self.lib.state.get("volume", 60))
+        self.current_url = None
+        self.current_name = None
+        self.stack = [MainScreen(self)]
+        self.dialog = None
+        self.busy = None
+        self.toast_msg = None
+        self.sleep_until = None
+        self.sleep_index = 0
+        self.net, self.ip = (None, None), None
+        self.press_pos = None
+        self.down_pos = None
+        self.dragging = False
+        self.running = True
+        self._bg_results = queue.Queue()
+        self._state_dirty_at = None
+        self._next_net = 0
+        self.clock = pygame.time.Clock()
+        self.setup_canvas()
+        if self.lib.state.get("autoplay", True) and self.lib.state.get("last_url"):
+            self.play_station({"name": self.lib.state.get("last_name") or "Radio",
+                               "url": self.lib.state["last_url"]}, save=False)
+
+    # ---------------------------------------------------------- weergave
+    def setup_canvas(self):
+        dw, dh = self.display.get_size()
+        rot = self.lib.state.get("rotation", 0) % 360
+        self.rotation = rot
+        if rot in (90, 270):
+            self.w, self.h = dh, dw
+        else:
+            self.w, self.h = dw, dh
+        self.canvas = self.display if rot == 0 else pygame.Surface((self.w, self.h))
+        self.u = max(4, int(min(self.w, self.h) / 100))
+        base = max(min(self.w, self.h) / 100.0, 4.2)
+        self.fs_small = int(base * 3.0)
+        self.fs_normal = int(base * 3.8)
+        self.fs_large = int(base * 5.2)
+        self.fs_huge = int(base * 7.4)
+        self.bar_h = int(max(self.fs_large * 1.9, self.u * 11))
+        for s in self.stack:
+            s.layout(self.w, self.h)
+        if self.dialog:
+            self.dialog.layout(self.w, self.h)
+
+    def to_logical(self, pos):
+        x, y = pos
+        dw, dh = self.display.get_size()
+        if self.rotation == 90:
+            return (y, dw - 1 - x)
+        if self.rotation == 180:
+            return (dw - 1 - x, dh - 1 - y)
+        if self.rotation == 270:
+            return (dh - 1 - y, x)
+        return (x, y)
+
+    def present(self):
+        if self.rotation:
+            self.display.blit(pygame.transform.rotate(self.canvas, -self.rotation), (0, 0))
+        pygame.display.flip()
+
+    def rotate(self):
+        self.lib.state["rotation"] = (self.lib.state.get("rotation", 0) + 90) % 360
+        self.lib.save_state()
+        self.setup_canvas()
+
+    # ---------------------------------------------------------- navigatie
+    def push(self, screen):
+        screen.layout(self.w, self.h)
+        self.stack.append(screen)
+
+    def pop(self):
+        if len(self.stack) > 1:
+            self.stack.pop()
+
+    @property
+    def screen(self):
+        return self.stack[-1]
+
+    def confirm(self, title, message, ok_label, action, danger=None):
+        style = "danger" if (danger or ok_label in ("Uitzetten", "Verwijderen", "Vergeten")) else "accent"
+        self.dialog = Dialog(self, title, message, [("Annuleren", None, "normal"), (ok_label, action, style)])
+
+    def toast(self, msg, bad=False):
+        self.toast_msg = (msg, bad, time.monotonic() + 3.5)
+
+    def pressed(self, rect):
+        return self.press_pos is not None and not self.dragging and rect.collidepoint(self.press_pos)
+
+    # ---------------------------------------------------------- achtergrondtaken
+    def run_bg(self, fn, done=None, busy=None):
+        if busy:
+            self.busy = busy
+
+        def worker():
+            try:
+                res, err = fn(), None
+            except Exception as exc:
+                log.exception("achtergrondtaak faalde")
+                res, err = None, exc
+            self._bg_results.put((done, res, err, busy))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def refresh_net(self):
+        def fetch():
+            return SYS.network_status(), SYS.ip_address()
+
+        def done(res, err):
+            if res:
+                self.net, self.ip = res
+        self.run_bg(fetch, done)
+
+    # ---------------------------------------------------------- radio
+    def play_station(self, st, save=True):
+        self.current_url, self.current_name = st["url"], st["name"]
+        self.player.play(st["url"])
+        self.lib.state["last_url"], self.lib.state["last_name"] = st["url"], st["name"]
+        if save:
+            self.lib.save_state()
+        main = self.stack[0]
+        if isinstance(main, MainScreen):
+            i = self.lib.index_of(st["url"])
+            if i >= 0:
+                main.list.ensure_visible(i)
+
+    def toggle_play(self):
+        if self.player.want_url:
+            self.player.stop()
+        elif self.current_url:
+            self.player.play(self.current_url)
+        elif self.lib.stations:
+            self.play_station(self.lib.stations[0])
+
+    def step_station(self, d):
+        sts = self.lib.stations
+        if not sts:
+            return
+        i = self.lib.index_of(self.current_url) if self.current_url else -1
+        i = (i + d) % len(sts) if i >= 0 else (0 if d > 0 else len(sts) - 1)
+        self.play_station(sts[i])
+
+    def set_volume(self, v):
+        self.player.set_volume(v)
+        self.lib.state["volume"] = self.player.volume
+        self._state_dirty_at = time.monotonic() + 2
+
+    def change_volume(self, d):
+        self.set_volume(self.player.volume + d)
+
+    def cycle_sleep(self):
+        self.sleep_index = (self.sleep_index + 1) % len(SLEEP_STEPS)
+        mins = SLEEP_STEPS[self.sleep_index]
+        if mins:
+            self.sleep_until = time.monotonic() + mins * 60
+            self.toast(f"Slaaptimer: radio stopt over {mins} minuten")
+        else:
+            self.sleep_until = None
+            self.toast("Slaaptimer uit")
+
+    def shutdown_power(self):
+        self.player.stop()
+        self.lib.save_state()
+        SYS.poweroff()
+
+    # ---------------------------------------------------------- invoer
+    def handle(self, ev):
+        if ev.type == pygame.QUIT:
+            self.running = False
+        elif ev.type == pygame.VIDEORESIZE or ev.type == getattr(pygame, "WINDOWSIZECHANGED", -1):
+            self.display = pygame.display.get_surface()
+            self.setup_canvas()
+        elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+            pos = self.to_logical(ev.pos)
+            self.press_pos = self.down_pos = self.last_pos = pos
+            self.dragging = False
+        elif ev.type == pygame.MOUSEMOTION and self.down_pos:
+            pos = self.to_logical(ev.pos)
+            if not self.dragging and math.dist(pos, self.down_pos) > self.u * 2.5:
+                self.dragging = True
+            if self.dragging and not self.dialog:
+                self.screen.drag(self.down_pos, pos[1] - self.last_pos[1])
+            self.last_pos = pos
+            self.press_pos = pos
+        elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1:
+            pos = self.to_logical(ev.pos)
+            if self.down_pos and not self.dragging and not self.busy:
+                if self.dialog:
+                    self.dialog.tap(pos)
+                else:
+                    self.screen.tap(pos)
+            self.press_pos = self.down_pos = None
+            self.dragging = False
+        elif ev.type == pygame.MOUSEWHEEL and not self.dialog:
+            self.screen.drag(self.last_mouse(), ev.y * self.u * 8)
+        elif ev.type == pygame.TEXTINPUT and not self.dialog:
+            self.screen.text(ev.text)
+        elif ev.type == pygame.KEYDOWN:
+            self.key(ev)
+
+    def last_mouse(self):
+        return self.to_logical(pygame.mouse.get_pos())
+
+    def key(self, ev):
+        k = ev.key
+        if self.dialog:
+            if k == pygame.K_ESCAPE:
+                self.dialog = None
+            elif k in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                self.dialog.buttons[-1].action()
+            return
+        if self.screen.key(ev):
+            return
+        if k == pygame.K_ESCAPE or k == getattr(pygame, "K_AC_BACK", -1):
+            self.pop()
+            return
+        media = {
+            getattr(pygame, "K_AUDIOPLAY", -1): self.toggle_play,
+            getattr(pygame, "K_AUDIOSTOP", -1): self.player.stop,
+            getattr(pygame, "K_AUDIONEXT", -1): lambda: self.step_station(1),
+            getattr(pygame, "K_AUDIOPREV", -1): lambda: self.step_station(-1),
+            getattr(pygame, "K_VOLUMEUP", -1): lambda: self.change_volume(5),
+            getattr(pygame, "K_VOLUMEDOWN", -1): lambda: self.change_volume(-5),
+            getattr(pygame, "K_AUDIOMUTE", -1): lambda: self.set_volume(0),
+        }
+        if k in media:
+            media[k]()
+        elif isinstance(self.screen, MainScreen):
+            if k == pygame.K_RIGHT:
+                self.step_station(1)
+            elif k == pygame.K_LEFT:
+                self.step_station(-1)
+            elif k == pygame.K_UP:
+                self.change_volume(5)
+            elif k == pygame.K_DOWN:
+                self.change_volume(-5)
+            elif k in (pygame.K_SPACE, pygame.K_RETURN):
+                self.toggle_play()
+
+    # ---------------------------------------------------------- hoofdlus
+    def step(self):
+        for ev in pygame.event.get():
+            self.handle(ev)
+        while True:
+            try:
+                done, res, err, busy = self._bg_results.get_nowait()
+            except queue.Empty:
+                break
+            if busy and self.busy == busy:
+                self.busy = None
+            if done:
+                try:
+                    done(res, err)
+                except Exception:
+                    log.exception("afhandeling achtergrondtaak faalde")
+        now = time.monotonic()
+        if now >= self._next_net:
+            self._next_net = now + 5
+            self.refresh_net()
+        if self.sleep_until and now >= self.sleep_until:
+            self.sleep_until, self.sleep_index = None, 0
+            self.player.stop()
+        if self._state_dirty_at and now >= self._state_dirty_at:
+            self._state_dirty_at = None
+            self.lib.save_state()
+        self.player.update()
+        self.screen.tick()
+        self.draw()
+
+    def draw(self):
+        c = self.canvas
+        c.fill(BG)
+        self.screen.draw(c)
+        if self.toast_msg:
+            msg, bad, until = self.toast_msg
+            if time.monotonic() > until:
+                self.toast_msg = None
+            else:
+                img = self.fonts.render(msg, self.fs_small, TEXT)
+                r = img.get_rect(midbottom=(self.w // 2, self.h - self.bar_h * 1.4))
+                bg = r.inflate(self.u * 5, self.u * 3)
+                pygame.draw.rect(c, BAD if bad else PANEL_HI, bg, border_radius=int(self.u * 1.5))
+                c.blit(img, r)
+        if self.dialog:
+            self.dialog.draw(c)
+        if self.busy:
+            shade = pygame.Surface((self.w, self.h), pygame.SRCALPHA)
+            shade.fill((0, 0, 0, 150))
+            c.blit(shade, (0, 0))
+            t = time.monotonic()
+            cx, cy = self.w // 2, self.h // 2 - self.u * 4
+            for i in range(8):
+                a = t * 4 + i * math.pi / 4
+                col = tuple(int(v * (0.3 + 0.7 * i / 7)) for v in ACCENT)
+                pygame.draw.circle(c, col, (cx + math.cos(a) * self.u * 5, cy + math.sin(a) * self.u * 5),
+                                   int(self.u * 0.9))
+            blit_text(c, self.fonts, self.busy, self.fs_normal, TEXT, (cx, cy + self.u * 9), "center")
+        self.present()
+
+    def run(self):
+        try:
+            while self.running:
+                self.step()
+                self.clock.tick(20)
+        finally:
+            self.lib.save_state()
+            self.player.shutdown()
+            pygame.quit()

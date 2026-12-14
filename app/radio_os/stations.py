@@ -1,0 +1,164 @@
+"""Zenderlijst (favorieten), instellingen en zoeken via radio-browser.info."""
+
+import json
+import logging
+import os
+import random
+import urllib.parse
+import urllib.request
+
+log = logging.getLogger("radio.stations")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_STATIONS = os.path.join(HERE, "default_stations.json")
+
+DEFAULT_STATE = {
+    "volume": 60,
+    "last_url": None,
+    "last_name": None,
+    "rotation": 0,
+    "autoplay": True,
+}
+
+
+def config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    path = os.path.join(base, "radio-os")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _read_json(path, fallback):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return fallback
+
+
+def _write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _clean(st):
+    name = str(st.get("name", "")).strip()
+    url = str(st.get("url", "")).strip()
+    if not name or not url:
+        return None
+    return {"name": name, "url": url, "info": str(st.get("info", "")).strip()}
+
+
+class Library:
+    def __init__(self):
+        self.dir = config_dir()
+        self.stations_path = os.path.join(self.dir, "stations.json")
+        self.state_path = os.path.join(self.dir, "state.json")
+        data = _read_json(self.stations_path, None)
+        if not isinstance(data, list):
+            data = _read_json(DEFAULT_STATIONS, [])
+        self.stations = [s for s in (_clean(x) for x in data if isinstance(x, dict)) if s]
+        state = _read_json(self.state_path, {})
+        self.state = dict(DEFAULT_STATE)
+        if isinstance(state, dict):
+            self.state.update({k: v for k, v in state.items() if k in DEFAULT_STATE})
+
+    def save_stations(self):
+        try:
+            _write_json(self.stations_path, self.stations)
+        except OSError as exc:
+            log.warning("zenders opslaan mislukt: %s", exc)
+
+    def save_state(self):
+        try:
+            _write_json(self.state_path, self.state)
+        except OSError as exc:
+            log.warning("status opslaan mislukt: %s", exc)
+
+    def index_of(self, url):
+        for i, s in enumerate(self.stations):
+            if s["url"] == url:
+                return i
+        return -1
+
+    def add(self, station):
+        st = _clean(station)
+        if st and self.index_of(st["url"]) < 0:
+            self.stations.append(st)
+            self.save_stations()
+            return True
+        return False
+
+    def remove(self, index):
+        if 0 <= index < len(self.stations):
+            del self.stations[index]
+            self.save_stations()
+
+    def move(self, index, delta):
+        j = index + delta
+        if 0 <= index < len(self.stations) and 0 <= j < len(self.stations):
+            self.stations[index], self.stations[j] = self.stations[j], self.stations[index]
+            self.save_stations()
+            return j
+        return index
+
+    def reset_defaults(self):
+        self.stations = [s for s in (_clean(x) for x in _read_json(DEFAULT_STATIONS, [])) if s]
+        self.save_stations()
+
+
+# ----------------------------------------------------------- radio-browser.info
+API_HOSTS = [
+    "all.api.radio-browser.info",
+    "de1.api.radio-browser.info",
+    "de2.api.radio-browser.info",
+    "nl1.api.radio-browser.info",
+    "fi1.api.radio-browser.info",
+]
+
+
+def _api(path, params):
+    query = urllib.parse.urlencode(params)
+    hosts = API_HOSTS[:1] + random.sample(API_HOSTS[1:], len(API_HOSTS) - 1)
+    last = None
+    for host in hosts:
+        url = f"https://{host}{path}?{query}"
+        req = urllib.request.Request(url, headers={"User-Agent": "RadioOS/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:  # netwerkfout: volgende server proberen
+            last = exc
+            log.info("radio-browser %s faalde: %s", host, exc)
+    raise RuntimeError(f"Zoeken mislukt: {last}")
+
+
+def _convert(items):
+    out = []
+    seen = set()
+    for it in items:
+        url = (it.get("url_resolved") or it.get("url") or "").strip()
+        name = (it.get("name") or "").strip()
+        if not url or not name or url in seen:
+            continue
+        seen.add(url)
+        bits = [it.get("countrycode") or "", (it.get("codec") or "").lower()]
+        if it.get("bitrate"):
+            bits.append(f"{it['bitrate']} kbps")
+        out.append({"name": name, "url": url, "info": " · ".join(b for b in bits if b)})
+    return out
+
+
+def search(text, limit=40):
+    params = {"name": text, "limit": limit, "hidebroken": "true",
+              "order": "clickcount", "reverse": "true"}
+    return _convert(_api("/json/stations/search", params))
+
+
+def popular(countrycode="NL", limit=40):
+    params = {"limit": limit, "hidebroken": "true", "order": "clickcount", "reverse": "true"}
+    return _convert(_api(f"/json/stations/bycountrycodeexact/{countrycode}", params))

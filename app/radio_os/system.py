@@ -1,0 +1,200 @@
+"""Systeemfuncties: wifi (NetworkManager), aan/uit, installatie op interne schijf."""
+
+import json
+import logging
+import os
+import shutil
+import socket
+import subprocess
+
+log = logging.getLogger("radio.system")
+
+INSTALL_HELPER = "/usr/lib/radio-os/install-to-disk"
+
+
+def _run(cmd, timeout=40):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except FileNotFoundError:
+        return 127, "", f"{cmd[0]} niet gevonden"
+    except subprocess.TimeoutExpired:
+        return 124, "", "time-out"
+
+
+def split_terse(line):
+    """Splits een regel van 'nmcli -t' (':' als scheiding, '\\:' als escape)."""
+    fields, cur, esc = [], [], False
+    for ch in line:
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            fields.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    fields.append("".join(cur))
+    return fields
+
+
+# ------------------------------------------------------------------- netwerk
+def network_status():
+    """Geeft (soort, naam) terug, bijv. ('wifi', 'Thuis') of (None, None)."""
+    code, out, _ = _run(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "device"], timeout=5)
+    if code != 0:
+        return (None, None)
+    best = (None, None)
+    for line in out.splitlines():
+        f = split_terse(line)
+        if len(f) >= 3 and f[1] == "connected":
+            if f[0] == "ethernet":
+                return ("ethernet", f[2])
+            if f[0] == "wifi":
+                best = ("wifi", f[2])
+    return best
+
+
+def ip_address():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))  # er wordt niets verstuurd
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def wifi_scan():
+    code, out, err = _run(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY",
+                           "device", "wifi", "list", "--rescan", "yes"])
+    if code != 0:
+        raise RuntimeError(err.strip() or "Wifi zoeken mislukt")
+    nets = {}
+    for line in out.splitlines():
+        f = split_terse(line)
+        if len(f) < 4 or not f[1]:
+            continue
+        ssid = f[1]
+        try:
+            signal = int(f[2])
+        except ValueError:
+            signal = 0
+        net = {"ssid": ssid, "signal": signal, "secure": f[3] not in ("", "--"),
+               "active": f[0].strip() == "*"}
+        old = nets.get(ssid)
+        if old is None or signal > old["signal"] or net["active"]:
+            net["active"] = net["active"] or (old or {}).get("active", False)
+            nets[ssid] = net
+    return sorted(nets.values(), key=lambda n: (not n["active"], -n["signal"]))
+
+
+def wifi_known(ssid):
+    code, out, _ = _run(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"], timeout=5)
+    if code != 0:
+        return False
+    for line in out.splitlines():
+        f = split_terse(line)
+        if len(f) >= 2 and f[0] == ssid and "wireless" in f[1]:
+            return True
+    return False
+
+
+def wifi_connect(ssid, password=None):
+    if password is None and wifi_known(ssid):
+        cmd = ["nmcli", "--wait", "30", "connection", "up", "id", ssid]
+    else:
+        cmd = ["nmcli", "--wait", "30", "device", "wifi", "connect", ssid]
+        if password:
+            cmd += ["password", password]
+    code, out, err = _run(cmd, timeout=45)
+    if code == 0:
+        return True, f"Verbonden met {ssid}"
+    msg = (err or out).strip().splitlines()
+    text = msg[-1] if msg else "onbekende fout"
+    if "Secrets were required" in text or "802-11-wireless-security" in text:
+        text = "Verkeerd wachtwoord"
+    return False, text
+
+
+def wifi_forget(ssid):
+    _run(["nmcli", "connection", "delete", "id", ssid], timeout=10)
+
+
+# ----------------------------------------------------------------- aan / uit
+def poweroff():
+    _run(["systemctl", "poweroff"], timeout=10)
+
+
+def reboot():
+    _run(["systemctl", "reboot"], timeout=10)
+
+
+# --------------------------------------------------------------- installatie
+def _lsblk():
+    code, out, _ = _run(["lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,MODEL,TRAN,RM,RO,PKNAME"],
+                        timeout=5)
+    if code != 0:
+        return []
+    try:
+        return json.loads(out).get("blockdevices", [])
+    except ValueError:
+        return []
+
+
+def boot_disk():
+    """De schijf waarvan dit live-systeem gestart is (bijv. 'sdb'), of None."""
+    if not os.path.ismount("/run/live/medium"):
+        return None
+    code, out, _ = _run(["findmnt", "-n", "-o", "SOURCE", "/run/live/medium"], timeout=5)
+    if code != 0:
+        return None
+    src = out.strip()
+    code, out, _ = _run(["lsblk", "-n", "-o", "PKNAME", src], timeout=5)
+    parent = out.strip().splitlines()[0] if code == 0 and out.strip() else ""
+    return parent or os.path.basename(src)
+
+
+def install_targets():
+    """Interne schijven waarop geïnstalleerd kan worden (niet de opstartschijf)."""
+    boot = boot_disk()
+    if boot is None:
+        return []
+    targets = []
+    for dev in _lsblk():
+        name = dev.get("name", "")
+        if dev.get("type") != "disk" or name == boot:
+            continue
+        if name.startswith(("loop", "zram", "sr", "ram")) or str(dev.get("ro")) in ("1", "True", "true"):
+            continue
+        size = int(dev.get("size") or 0)
+        if size < 2 * 1024 ** 3:
+            continue
+        targets.append({
+            "dev": "/dev/" + name,
+            "size": size,
+            "model": (dev.get("model") or "").strip() or name,
+            "tran": dev.get("tran") or "",
+        })
+    return targets
+
+
+def can_install():
+    return (os.path.exists(INSTALL_HELPER) and shutil.which("pkexec") is not None
+            and boot_disk() is not None)
+
+
+def start_install(dev):
+    """Start de installatie; geeft het Popen-object terug (stdout = voortgangsregels)."""
+    return subprocess.Popen(["pkexec", INSTALL_HELPER, dev], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, bufsize=1)
+
+
+def human_size(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1000.0

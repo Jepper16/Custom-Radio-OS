@@ -1,0 +1,248 @@
+#!/usr/bin/python3
+"""Radio OS opslagbeheer (draait als root).
+
+  radio-storage firstboot     Maakt bij de eerste start vanaf een USB-stick een
+                              'persistence'-partitie in de vrije ruimte, zodat
+                              wifi en zenders bewaard blijven. Herstart daarna.
+  radio-storage install DEV   Kopieert Radio OS naar de interne schijf DEV
+                              (alles op DEV wordt gewist) en maakt daar ook een
+                              persistence-partitie. Voortgang op stdout:
+                              'STEP …', 'PROGRESS nn.n', 'ERROR …', 'DONE'.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+LIVE_MEDIUM = "/run/live/medium"
+LABEL = "persistence"
+PERSISTENCE_CONF = "/home union\n/etc/NetworkManager/system-connections union\n"
+MIN_FREE = 256 * 1024 * 1024
+DISK_RE = re.compile(r"^/dev/(sd[a-z]+|vd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+)$")
+
+
+def say(*msg):
+    print(*msg, flush=True)
+
+
+def run(cmd, check=True, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if check and p.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)}: {(p.stderr or p.stdout).strip()}")
+    return p.stdout
+
+
+def settle():
+    run(["udevadm", "settle", "--timeout=15"], check=False)
+
+
+def boot_disk():
+    if not os.path.ismount(LIVE_MEDIUM):
+        return None
+    src = run(["findmnt", "-n", "-o", "SOURCE", LIVE_MEDIUM]).strip()
+    parent = run(["lsblk", "-n", "-d", "-o", "PKNAME", src], check=False).strip()
+    return "/dev/" + parent if parent else src
+
+
+def partitions(disk):
+    out = run(["lsblk", "-J", "-o", "NAME,TYPE,LABEL,MOUNTPOINT", disk])
+    devs = json.loads(out)["blockdevices"]
+    return [c for c in (devs[0].get("children") or []) if c.get("type") == "part"] if devs else []
+
+
+def has_persistence(disk):
+    for p in partitions(disk):
+        label = p.get("label") or run(["blkid", "-p", "-o", "value", "-s", "LABEL", "/dev/" + p["name"]],
+                                      check=False).strip()
+        if label == LABEL:
+            return True
+    return False
+
+
+def free_tail_bytes(disk):
+    """Ongebruikte ruimte achter de laatste partitie."""
+    info = json.loads(run(["sfdisk", "-J", disk]))["partitiontable"]
+    sector = int(info.get("sectorsize", 512))
+    end = max((p["start"] + p["size"] for p in info.get("partitions", [])), default=0)
+    name = os.path.basename(disk)
+    with open(f"/sys/block/{name}/size") as f:
+        total = int(f.read()) * 512
+    return total - end * sector
+
+
+def add_persistence_partition(disk):
+    """Voegt een ext4-partitie met label 'persistence' toe in de vrije ruimte."""
+    label = run(["blkid", "-p", "-o", "value", "-s", "PTTYPE", disk], check=False).strip()
+    if label == "gpt":
+        run(["sfdisk", "--relocate", "gpt-bak-std", disk], check=False)
+    before = {p["name"] for p in partitions(disk)}
+    run(["sfdisk", "--append", "--no-reread", "--force", disk], input=",,L\n")
+    # de opstartpartitie kan in gebruik zijn: alleen de nieuwe partitie aanmelden
+    run(["partx", "-a", disk], check=False)
+    run(["partx", "-u", disk], check=False)
+    settle()
+    new = None
+    for _ in range(20):
+        new = [p["name"] for p in partitions(disk) if p["name"] not in before]
+        if new:
+            break
+        time.sleep(0.5)
+        run(["partx", "-a", disk], check=False)
+    if not new:
+        raise RuntimeError("nieuwe partitie niet gevonden")
+    part = "/dev/" + sorted(new)[-1]
+    run(["mkfs.ext4", "-q", "-F", "-L", LABEL, part])
+    return part
+
+
+def fill_persistence(part, copy_current=False):
+    mnt = tempfile.mkdtemp(prefix="radio-persist-")
+    run(["mount", part, mnt])
+    try:
+        with open(os.path.join(mnt, "persistence.conf"), "w") as f:
+            f.write(PERSISTENCE_CONF)
+        if copy_current:
+            # huidige zenders/instellingen en wifi-netwerken meenemen
+            src = "/home/radio/.config/radio-os"
+            if os.path.isdir(src):
+                dst = os.path.join(mnt, "home/radio/.config/radio-os")
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+                for d in ("home/radio", "home/radio/.config", "home/radio/.config/radio-os"):
+                    p = os.path.join(mnt, d)
+                    shutil.chown(p, "radio", "radio")
+                for root, dirs, files in os.walk(dst):
+                    for n in dirs + files:
+                        shutil.chown(os.path.join(root, n), "radio", "radio")
+                os.chmod(os.path.join(mnt, "home"), 0o755)
+            nm = "/etc/NetworkManager/system-connections"
+            if os.path.isdir(nm) and os.listdir(nm):
+                dst = os.path.join(mnt, nm.lstrip("/"))
+                shutil.copytree(nm, dst, dirs_exist_ok=True)
+                for p in (os.path.join(mnt, "etc"), os.path.join(mnt, "etc/NetworkManager")):
+                    os.chmod(p, 0o755)
+                os.chmod(dst, 0o700)
+    finally:
+        run(["sync"], check=False)
+        run(["umount", mnt], check=False)
+        os.rmdir(mnt)
+
+
+# ------------------------------------------------------------------ firstboot
+def firstboot():
+    try:
+        return _firstboot()
+    except Exception as exc:  # nooit de radio blokkeren vanwege opslag
+        say(f"opslag voorbereiden mislukt: {exc}")
+        return 0
+
+
+def _firstboot():
+    settle()
+    disk = boot_disk()
+    if not disk or os.path.basename(disk).startswith("sr"):
+        return 0  # geen USB/schijf (bijv. cd-rom of virtuele cd)
+    if run(["findmnt", "-n", "-o", "FSTYPE", LIVE_MEDIUM]).strip() != "iso9660":
+        say("opstartmedium is geen ISO-kopie (bijv. Rufus ISO-modus): niets te doen")
+        return 0
+    if has_persistence(disk):
+        return 0
+    if free_tail_bytes(disk) < MIN_FREE:
+        say("te weinig vrije ruimte voor opslag van instellingen")
+        return 0
+    say(f"persistence-partitie aanmaken op {disk}")
+    part = add_persistence_partition(disk)
+    fill_persistence(part)
+    say("klaar, herstarten zodat de opslag actief wordt")
+    subprocess.run(["systemctl", "reboot", "--no-block"])
+    return 0
+
+
+# -------------------------------------------------------------------- install
+def install(target):
+    if not DISK_RE.match(target) or not os.path.exists(target):
+        say("ERROR Ongeldige schijf")
+        return 2
+    src = boot_disk()
+    if not src:
+        say("ERROR Niet gestart vanaf een Radio OS USB-stick")
+        return 2
+    if os.path.realpath(src) == os.path.realpath(target):
+        say("ERROR Dit is de opstartschijf zelf")
+        return 2
+    try:
+        size = int(run(["isosize", src]).strip())
+    except Exception:
+        say("ERROR Schrijf de USB-stick in DD-modus (bijv. balenaEtcher of Rufus 'DD-modus')")
+        return 3
+    with open(f"/sys/block/{os.path.basename(target)}/size") as f:
+        if int(f.read()) * 512 < size + MIN_FREE:
+            say("ERROR Schijf is te klein")
+            return 3
+
+    say("STEP Schijf voorbereiden…")
+    for p in partitions(target):
+        if p.get("mountpoint"):
+            run(["umount", "-l", "/dev/" + p["name"]], check=False)
+    run(["wipefs", "-a", "-f", target], check=False)
+    for p in partitions(target):
+        run(["wipefs", "-a", "-f", "/dev/" + p["name"]], check=False)
+    run(["wipefs", "-a", "-f", target], check=False)
+
+    say("STEP Radio OS kopiëren…")
+    chunk = 4 * 1024 * 1024
+    done = 0
+    last = 0.0
+    with open(src, "rb", buffering=0) as fi, open(target, "r+b", buffering=0) as fo:
+        while done < size:
+            buf = fi.read(min(chunk, size - done))
+            if not buf:
+                break
+            fo.write(buf)
+            done += len(buf)
+            now = time.monotonic()
+            if now - last > 0.5:
+                last = now
+                say(f"PROGRESS {done * 95.0 / size:.1f}")
+        fo.flush()
+        os.fsync(fo.fileno())
+    if done != size:
+        say("ERROR Kopiëren onvolledig")
+        return 4
+    say("STEP Controleren…")
+    with open(src, "rb") as a, open(target, "rb") as b:
+        if a.read(1024 * 1024) != b.read(1024 * 1024):
+            say("ERROR Controle mislukt")
+            return 4
+    run(["blockdev", "--rereadpt", target], check=False)
+    settle()
+    say("PROGRESS 96")
+    say("STEP Opslag voor instellingen aanmaken…")
+    part = add_persistence_partition(target)
+    say("PROGRESS 98")
+    fill_persistence(part, copy_current=True)
+    run(["sync"], check=False)
+    say("PROGRESS 100")
+    say("DONE")
+    return 0
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "firstboot":
+        return firstboot()
+    if len(argv) == 3 and argv[1] == "install":
+        try:
+            return install(argv[2])
+        except Exception as exc:
+            say(f"ERROR {exc}")
+            return 1
+    say(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
