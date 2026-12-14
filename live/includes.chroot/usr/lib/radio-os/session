@@ -42,6 +42,14 @@ LOG="$LOGDIR/session.log"
   done
 ) >>"$LOG" 2>&1 &
 
+# Foutzoeken: werkt de toestemming voor installeren (pkexec + polkit)? Met een schijf die niet
+# bestaat, dus er gebeurt niets; verwacht is "ERROR Ongeldige schijf" en code 2 (127 = geweigerd).
+(
+  sleep 20
+  out=$(SHELL=/bin/sh pkexec /usr/lib/radio-os/install-to-disk /dev/radio-os-selftest 2>&1)
+  echo "installatie-zelftest: code=$? $out"
+) >>"$LOG" 2>&1 &
+
 APP=/usr/lib/radio-os/app/radio.py
 fails=0
 while true; do

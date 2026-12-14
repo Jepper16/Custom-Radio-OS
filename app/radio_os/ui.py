@@ -964,6 +964,7 @@ class InstallScreen(MenuScreen):
         self.phase = "choose"   # choose / running / done / error
         self.targets = []
         self.boot_name = None
+        self.last_other = ""
         self._next_check = 0
         self.progress = 0.0
         self.detail = "Schijven zoeken…"
@@ -1054,7 +1055,8 @@ class InstallScreen(MenuScreen):
                 elif self.phase == "running":
                     self.phase = "error"
                     if self.detail.startswith("Bezig"):
-                        self.detail = f"Installatie mislukt (code {line[1]})"
+                        extra = f": {self.last_other}" if self.last_other else ""
+                        self.detail = f"Installatie mislukt (code {line[1]}){extra}"
             elif line.startswith("PROGRESS "):
                 try:
                     self.progress = float(line.split()[1]) / 100.0
@@ -1066,6 +1068,9 @@ class InstallScreen(MenuScreen):
                 self.detail = line[6:]
             elif line == "DONE":
                 self.phase = "done"
+            elif line.strip():
+                self.last_other = line.strip()[:200]  # bijv. een foutmelding van pkexec
+                log.warning("installatie: %s", self.last_other)
 
     def key(self, ev):
         return self.phase == "running" and ev.key == pygame.K_ESCAPE

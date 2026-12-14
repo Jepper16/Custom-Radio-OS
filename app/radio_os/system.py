@@ -281,8 +281,11 @@ def boot_disk_present(name):
 
 def start_install(dev):
     """Start de installatie; geeft het Popen-object terug (stdout = voortgangsregels)."""
+    # pkexec weigert (code 127) als $SHELL niet in /etc/shells staat; de 'shell' van de
+    # radio-gebruiker is het radioprogramma, dus geef een gewone shell mee.
+    env = dict(os.environ, SHELL="/bin/sh")
     return subprocess.Popen(["pkexec", INSTALL_HELPER, dev], stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, bufsize=1)
+                            stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
 
 
 def human_size(n):

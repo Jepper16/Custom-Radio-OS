@@ -168,6 +168,15 @@ def test_manage_reorder_and_persist():
     assert Library().stations[1]["name"] == first
 
 
+def test_start_install_uses_plain_shell(monkeypatch):
+    # pkexec weigert met code 127 als $SHELL niet in /etc/shells staat
+    seen = {}
+    monkeypatch.setenv("SHELL", "/usr/lib/radio-os/session")
+    monkeypatch.setattr(SYS.subprocess, "Popen", lambda cmd, **kw: seen.update(cmd=cmd, env=kw["env"]))
+    SYS.start_install("/dev/sda")
+    assert seen["cmd"][0] == "pkexec" and seen["env"]["SHELL"] == "/bin/sh"
+
+
 def test_installer_shown_at_boot_from_usb():
     target = {"dev": "/dev/sda", "size": 128 * 1024 ** 3, "model": "Interne SSD", "tran": "sata"}
     calls = []
