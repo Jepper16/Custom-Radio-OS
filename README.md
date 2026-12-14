@@ -21,6 +21,7 @@ te veranderen.
 - **Zenders zoeken** op naam, of kies uit *Populair in Nederland/België*. Met **+** bewaar je een zender.
 - **Zenders beheren**: volgorde veranderen, verwijderen of de standaardlijst terugzetten.
 - **Slaaptimer** van 15, 30, 60 of 90 minuten.
+- **Scherm uit** voor 's nachts: de radio speelt door. Tik op het scherm om het weer aan te zetten.
 - **Automatisch afspelen**: na het aanzetten gaat de laatst gekozen zender meteen spelen.
 - **Herverbinden**: valt de stream of de wifi weg, dan probeert de radio het zelf opnieuw.
 - **Wifi instellen** met een schermtoetsenbord. Een netwerkkabel werkt zonder instellen.
