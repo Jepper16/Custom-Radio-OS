@@ -159,7 +159,13 @@ jobs:
             tag="$GITHUB_REF_NAME"
           else
             tag="v$(tr -d '[:space:]' < VERSION)"
-            if gh release view "$tag" >/dev/null 2>&1; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [ "$head" != "$GITHUB_SHA" ]; then
+              # GitHub weigert een tag op een oudere commit met een ander workflowbestand;
+              # de run van de nieuwste commit maakt de release.
+              echo "main is inmiddels verder ($head); release volgt vanuit die run."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            elif gh release view "$tag" >/dev/null 2>&1; then
               echo "Release $tag bestaat al; verhoog VERSION voor een nieuwe release."
               echo "skip=true" >> "$GITHUB_OUTPUT"
             fi
