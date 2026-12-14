@@ -108,23 +108,26 @@ def fill_persistence(part, copy_current=False):
             f.write(PERSISTENCE_CONF)
         if copy_current:
             # huidige zenders/instellingen en wifi-netwerken meenemen
+            # live-boot (overlayfs) bewaart de wijzigingen per map in '<map>/rw'
             src = "/home/radio/.config/radio-os"
             if os.path.isdir(src):
-                dst = os.path.join(mnt, "home/radio/.config/radio-os")
+                home = os.path.join(mnt, "home/rw")
+                dst = os.path.join(home, "radio/.config/radio-os")
                 shutil.copytree(src, dst, dirs_exist_ok=True)
-                for d in ("home/radio", "home/radio/.config", "home/radio/.config/radio-os"):
-                    p = os.path.join(mnt, d)
-                    shutil.chown(p, "radio", "radio")
+                for d in ("radio", "radio/.config", "radio/.config/radio-os"):
+                    shutil.chown(os.path.join(home, d), "radio", "radio")
                 for root, dirs, files in os.walk(dst):
                     for n in dirs + files:
                         shutil.chown(os.path.join(root, n), "radio", "radio")
                 os.chmod(os.path.join(mnt, "home"), 0o755)
+                os.chmod(home, 0o755)
+                os.chmod(os.path.join(home, "radio"), 0o755)
             nm = "/etc/NetworkManager/system-connections"
             if os.path.isdir(nm) and os.listdir(nm):
-                dst = os.path.join(mnt, nm.lstrip("/"))
+                dst = os.path.join(mnt, nm.lstrip("/"), "rw")
                 shutil.copytree(nm, dst, dirs_exist_ok=True)
-                for p in (os.path.join(mnt, "etc"), os.path.join(mnt, "etc/NetworkManager")):
-                    os.chmod(p, 0o755)
+                for p in ("etc", "etc/NetworkManager", "etc/NetworkManager/system-connections"):
+                    os.chmod(os.path.join(mnt, p), 0o755)
                 os.chmod(dst, 0o700)
     finally:
         run(["sync"], check=False)

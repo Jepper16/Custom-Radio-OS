@@ -107,10 +107,10 @@ jobs:
           sudo find /mnt/stick -maxdepth 6 > files.txt || true
           {
             echo "== bestanden"; grep -v lost+found files.txt | sed -n '1,25p'
-            echo "== session.log"; sudo cat /mnt/stick/home/radio/.cache/radio-os/session.log 2>&1 | tail -n 40
-            echo "== radio.log"; sudo cat /mnt/stick/home/radio/.cache/radio-os/radio.log 2>&1 | tail -n 20
+            echo "== session.log"; sudo cat /mnt/stick/home/rw/radio/.cache/radio-os/session.log 2>&1 | tail -n 60
+            echo "== radio.log"; sudo cat /mnt/stick/home/rw/radio/.cache/radio-os/radio.log 2>&1 | tail -n 20
             echo "== journal"; sudo grep -iE 'radio|cage|wlr|getty|login|session|python|pygame|sdl|traceback|error|fail' \
-              /mnt/stick/home/.radio-os-log/journal.txt 2>&1 | grep -v 'radio-os-log' | tail -n 80
+              /mnt/stick/home/rw/.radio-os-log/journal.txt 2>&1 | grep -v 'radio-os-log' | tail -n 80
           } | tee logs.txt
           msg=$(sed -e 's/%/%25/g' -e 's/\r//g' logs.txt | cut -c1-220 | awk '{printf "%s%%0A", $0}')
           echo "::warning title=Logboeken (${{ matrix.firmware }})::${msg}"
