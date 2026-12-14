@@ -162,6 +162,33 @@ def get_brightness():
         return None
 
 
+def brightness_percent():
+    """Helderheid in procenten, of None zonder regelbare verlichting (bijv. een losse monitor)."""
+    bl = _backlight()
+    cur = get_brightness()
+    if not bl or cur is None:
+        return None
+    try:
+        with open(os.path.join(bl, "max_brightness")) as f:
+            top = int(f.read())
+    except (OSError, ValueError):
+        return None
+    return round(cur * 100 / top) if top > 0 else None
+
+
+def set_brightness_percent(pct):
+    bl = _backlight()
+    if not bl:
+        return False
+    try:
+        with open(os.path.join(bl, "max_brightness")) as f:
+            top = int(f.read())
+    except (OSError, ValueError):
+        return False
+    pct = max(5, min(100, int(pct)))  # nooit helemaal zwart: daar is 'Scherm uit' voor
+    return set_brightness(max(1, round(top * pct / 100)))
+
+
 def set_brightness(value):
     """Zet de achtergrondverlichting via systemd-logind (mag de ingelogde gebruiker zelf)."""
     bl = _backlight()

@@ -296,3 +296,143 @@ def test_wifi_wrong_password_asks_again(monkeypatch):
             break
         time.sleep(0.01)
     assert isinstance(app.screen, ui.WifiScreen)
+
+
+def test_alarm_next_time():
+    import datetime as dt
+    from radio_os import alarm as AL
+    cfg = AL.config({"alarm": {"on": True, "hour": 7, "minute": 30, "days": "weekdays"}})
+    fri = dt.datetime(2026, 12, 18, 8, 0)  # vrijdag, na de wektijd
+    assert AL.next_time(cfg, fri) == dt.datetime(2026, 12, 21, 7, 30)  # maandag
+    assert AL.next_time(cfg, dt.datetime(2026, 12, 18, 7, 0)) == dt.datetime(2026, 12, 18, 7, 30)
+    assert AL.next_time(dict(cfg, days="weekend"), fri) == dt.datetime(2026, 12, 19, 7, 30)
+    assert AL.next_time(dict(cfg, on=False), fri) is None
+    assert AL.summary(cfg) == "07:30 · Werkdagen (ma–vr)"
+    assert AL.until_text(dt.datetime(2026, 12, 18, 9, 5), fri) == "over 1 uur en 5 min"
+
+
+def test_alarm_screen_and_firing(monkeypatch):
+    import datetime as dt
+    app = make_app()
+    scr = ui.AlarmScreen(app)
+    app.push(scr)
+    app.step()
+    scr.rows()[0]["action"]()          # aan
+    scr.rows()[1]["step"][1]()         # uur +1  -> 08:00
+    scr.rows()[2]["step"][0]()         # min -5  -> 07:55
+    scr.rows()[5]["step"][1]()         # volume 50
+    cfg = app.lib.state["alarm"]
+    assert cfg["on"] and (cfg["hour"], cfg["minute"], cfg["volume"]) == (7, 55, 50)
+    assert app.alarm_next is not None
+    for _ in range(3):
+        app.step()
+    # het moment is daar
+    app.alarm_next = dt.datetime.now() - dt.timedelta(seconds=1)
+    app.dark = True
+    app.step()
+    assert not app.dark and isinstance(app.screen, ui.MainScreen) and app.dialog is not None
+    assert app.current_url and app.player.volume == 5 and app.alarm_fade
+    app.alarm_fade = (time.monotonic() - 61, 5, 50)
+    app.step()
+    assert app.player.volume == 50 and app.alarm_fade is None
+    # sluimeren
+    app.dialog.buttons[0].action()
+    assert app.dialog is None and app.snooze_at and app.player.want_url is None
+    app.snooze_at = time.monotonic() - 1
+    app.step()
+    assert app.player.want_url and app.dialog is not None
+    # te laat (computer stond uit): niet alsnog afgaan
+    app.dialog = None
+    app.player.stop()
+    app.alarm_next = dt.datetime.now() - dt.timedelta(hours=2)
+    app.step()
+    assert app.dialog is None and app.alarm_next > dt.datetime.now()
+
+
+def test_history_records_titles():
+    app = make_app()
+    app.history.clear()
+    app.play_station(app.lib.stations[0])
+    for title in ("Artiest - Nummer", "Artiest - Nummer", "Ander - Lied", app.current_name, "https://x"):
+        app.player.title = title
+        app.step()
+    assert [h["title"] for h in app.history] == ["Artiest - Nummer", "Ander - Lied"]
+    assert S.load_history()[-1]["station"] == app.current_name
+    scr = ui.HistoryScreen(app)
+    app.push(scr)
+    app.step()
+    assert scr.rows()[0]["label"] == "Ander - Lied"
+
+
+def test_brightness_percent(monkeypatch, tmp_path):
+    (tmp_path / "max_brightness").write_text("1000\n")
+    (tmp_path / "brightness").write_text("500\n")
+    monkeypatch.setattr(SYS, "_backlight", lambda: str(tmp_path))
+    monkeypatch.setattr(SYS, "get_brightness", lambda: int((tmp_path / "brightness").read_text()))
+    seen = []
+    monkeypatch.setattr(SYS, "set_brightness", lambda v: seen.append(v) or True)
+    assert SYS.brightness_percent() == 50
+    SYS.set_brightness_percent(0)
+    SYS.set_brightness_percent(80)
+    assert seen == [50, 800]  # nooit lager dan 5%
+    app = make_app()
+    scr = ui.SettingsScreen(app)
+    app.push(scr)
+    row = next(r for r in scr.rows() if r["label"] == "Helderheid")
+    row["step"][1]()
+    assert scr.bright == 60
+
+
+def test_scroll_direction():
+    app = make_app()
+    ev = lambda y, py: pygame.event.Event(pygame.MOUSEWHEEL, x=0, y=y, precise_x=0.0, precise_y=py,
+                                          flipped=False, touch=False)
+    assert app.wheel_scroll(ev(1, 1.0)) > 0          # muiswiel omhoog: naar boven in de lijst
+    app.touchpad_until = 0
+    assert app.wheel_scroll(ev(0, 0.4)) < 0          # touchpad: inhoud volgt de vingers
+    assert app.wheel_scroll(ev(1, 1.0)) < 0          # rest van dezelfde touchpadbeweging
+    app.touchpad_until = 0
+    app.lib.state["scroll_invert"] = True
+    assert app.wheel_scroll(ev(1, 1.0)) < 0
+    app.lib.state["scroll_invert"] = False
+
+
+def test_weather(monkeypatch):
+    import datetime as dt
+    from radio_os import weather as WE
+    assert WE.date_text(dt.date(2026, 12, 15)) == "di 15 dec"
+    assert WE.describe(0, True) == ("Zonnig", "sun") and WE.describe(0, False)[1] == "moon"
+    assert WE.describe(63)[1] == "rain" and WE.describe(95)[1] == "storm" and WE.describe(999)[1] == "cloud"
+    assert WE.temp_text(8.6) == "9°" and WE.temp_text(None) == "–"
+
+    places = [{"name": "Utrecht", "detail": "Utrecht, Nederland", "lat": 52.09, "lon": 5.12},
+              {"name": "Utrecht", "detail": "KwaZoeloe-Natal, Zuid-Afrika", "lat": -27.6, "lon": 30.3}]
+    monkeypatch.setattr(WE, "geocode", lambda name: places)
+    asked = []
+    monkeypatch.setattr(WE, "forecast", lambda lat, lon: asked.append((lat, lon)) or {
+        "temp": 8.6, "code": 61, "is_day": True, "wind": 12.0,
+        "days": [{"date": "2026-12-14", "code": 61, "max": 10.9, "min": 7.5, "rain": 73}]})
+    app = make_app()
+    app.net = ("wifi", "Thuis")
+    app.open_weather()                       # nog geen plaats: eerst vragen
+    assert isinstance(app.screen, ui.TextInputScreen)
+    app.screen.value = "Utrecht"
+    app.screen.submit()
+    for _ in range(100):
+        app.step()
+        if isinstance(app.screen, ui.PlacePickScreen):
+            break
+        time.sleep(0.01)
+    app.screen.tap_row(0, app.screen.rows()[0], (0, 0), pygame.Rect(0, 0, 10, 10))
+    assert app.lib.state["weather"]["lat"] == 52.09 and isinstance(app.screen, ui.WeatherScreen)
+    for _ in range(100):
+        app.step()
+        if app.weather:
+            break
+        time.sleep(0.01)
+    assert asked == [(52.09, 5.12)] and app.weather["temp"] == 8.6
+    rows = app.screen.rows()
+    assert rows[0]["label"] == "Nu 9° · Regen" and rows[1]["label"].startswith("Vandaag: 11°")
+    for _ in range(3):
+        app.step()
+    assert asked == [(52.09, 5.12)]        # niet bij elk beeld opnieuw ophalen

@@ -1,5 +1,6 @@
 """Volledig-scherm radio-interface (pygame). Werkt met aanraakscherm, muis en toetsenbord."""
 
+import datetime
 import logging
 import math
 import os
@@ -9,10 +10,12 @@ import time
 
 import pygame
 
+from . import alarm as A
 from . import logos as L
 from . import player as P
 from . import stations as S
 from . import system as SYS
+from . import weather as W
 from .version import VERSION
 
 log = logging.getLogger("radio.ui")
@@ -482,6 +485,9 @@ class MainScreen(Screen):
         self.app.play_station(st)
 
     def tap(self, pos):
+        if getattr(self, "weather_rect", None) and self.weather_rect.collidepoint(pos):
+            self.app.open_weather()
+            return True
         if self.vol_rect.inflate(0, self.app.u * 4).collidepoint(pos):
             frac = (pos[0] - self.vol_rect.x) / max(1, self.vol_rect.w)
             self.app.set_volume(round(frac * 20) * 5)
@@ -503,19 +509,29 @@ class MainScreen(Screen):
         u = app.u
         # bovenbalk
         pygame.draw.rect(surf, PANEL, (0, 0, app.w, app.bar_h))
-        kind, name = app.net
-        if kind == "wifi":
-            net, col = f"Wifi: {name}", MUTED
-        elif kind == "ethernet":
-            net, col = "Kabel verbonden", MUTED
-        else:
-            net, col = "Geen netwerk", BAD
-        blit_text(surf, app.fonts, net, app.fs_small, col, (u * 2, app.bar_h // 2), "midleft",
-                  max_w=app.w * 0.4)
+        # links: datum, weer en alleen bij problemen het netwerk
+        cy = app.bar_h // 2
+        x = blit_text(surf, app.fonts, W.date_text(datetime.date.today()), app.fs_normal, TEXT,
+                      (u * 2, cy), "midleft", bold=True).right
+        if app.net[0] not in ("wifi", "ethernet"):
+            blit_text(surf, app.fonts, "Geen netwerk", app.fs_small, BAD, (x + u * 2.5, cy), "midleft")
+        elif app.weather:
+            wx = app.weather
+            isz = int(app.bar_h * 0.72)
+            draw_weather_icon(surf, W.describe(wx["code"], wx["is_day"])[1],
+                              pygame.Rect(x + u * 2, cy - isz // 2, isz, isz))
+            blit_text(surf, app.fonts, W.temp_text(wx["temp"]), app.fs_normal, TEXT,
+                      (x + u * 2.5 + isz, cy), "midleft")
+        self.weather_rect = pygame.Rect(0, 0, app.w * 0.4, app.bar_h)
         clock = blit_text(surf, app.fonts, time.strftime("%H:%M"), app.fs_large, TEXT,
                           (app.w - u * 2, app.bar_h // 2), "midright", bold=True)
+        left = clock.x
         if app.battery:
-            draw_battery(surf, app, app.battery, clock.x - u * 2, app.bar_h // 2)
+            left = draw_battery(surf, app, app.battery, clock.x - u * 2, app.bar_h // 2)
+        cfg = A.config(app.lib.state)
+        if cfg["on"]:
+            blit_text(surf, app.fonts, f"Wekker {A.time_text(cfg)}", app.fs_small, MUTED,
+                      (left - u * 3, app.bar_h // 2), "midright")
         if app.sleep_until:
             mins = max(0, int((app.sleep_until - time.monotonic() + 59) // 60))
             blit_text(surf, app.fonts, f"Slaaptimer: {mins} min", app.fs_small, ACCENT,
@@ -730,13 +746,29 @@ class MenuScreen(Screen):
                 [r.get("sub") for r in rows] != [r.get("sub") for r in self.list.items]:
             self.list.set_items(rows)
 
+    def step_rects(self, inner):
+        """Min- en plusknop rechts in een rij met 'step': (min, plus)."""
+        u = self.app.u
+        size = inner.h - u * 1.6
+        plus = pygame.Rect(inner.right - u * 1.2 - size, inner.y + u * 0.8, size, size)
+        minus = plus.move(-(size + u * 1.5), 0)
+        return minus, plus
+
     def draw_row(self, surf, rect, row, i):
         app = self.app
         inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
-        pressed = app.pressed(inner) and not app.dragging
+        step = row.get("step")
+        pressed = app.pressed(inner) and not app.dragging and not step
         pygame.draw.rect(surf, PANEL_HI if pressed else PANEL, inner, border_radius=int(app.u * 1.2))
         col = {"danger": BAD, "accent": ACCENT}.get(row.get("style"), TEXT)
         x, maxw = inner.x + app.u * 2.5, inner.w - app.u * 5
+        if step:
+            minus, plus = self.step_rects(inner)
+            maxw = minus.x - x - app.u
+            for r, icon in ((minus, "minus"), (plus, "plus")):
+                down = app.pressed(r) and not app.dragging
+                pygame.draw.rect(surf, LINE if down else PANEL_HI, r, border_radius=int(app.u * 1.2))
+                draw_icon(surf, icon, r, TEXT)
         if row.get("sub"):
             blit_text(surf, app.fonts, row["label"], app.fs_normal, col, (x, inner.centery + 1),
                       "bottomleft", bold=True, max_w=maxw)
@@ -747,6 +779,15 @@ class MenuScreen(Screen):
                       bold=True, max_w=maxw)
 
     def tap_row(self, i, row, pos, rect):
+        step = row.get("step")
+        if step:
+            minus, plus = self.step_rects(rect.inflate(-self.app.u * 0.6, -self.app.u * 0.6))
+            if minus.inflate(self.app.u, self.app.u).collidepoint(pos):
+                step[0]()
+                return
+            if plus.inflate(self.app.u, self.app.u).collidepoint(pos):
+                step[1]()
+                return
         if row.get("action"):
             row["action"]()
 
@@ -769,6 +810,14 @@ class SettingsScreen(MenuScreen):
         super().__init__(app)
         self.install_ok = False
         app.run_bg(SYS.can_install, lambda res, err: setattr(self, "install_ok", bool(res)))
+        self.bright = SYS.brightness_percent()
+
+    def change_brightness(self, d):
+        if self.bright is None:
+            return
+        self.bright = max(5, min(100, int(round((self.bright + d) / 10.0)) * 10))
+        level = self.bright
+        self.app.run_bg(lambda: SYS.set_brightness_percent(level))
 
     def rows(self):
         app = self.app
@@ -785,6 +834,17 @@ class SettingsScreen(MenuScreen):
             {"label": "Wifi", "sub": net, "action": lambda: app.push(WifiScreen(app))},
             {"label": "Geluid", "sub": "Luidsprekers, koptelefoon, HDMI of Bluetooth",
              "action": lambda: app.push(SoundScreen(app))},
+        ]
+        if self.bright is not None:
+            rows.append({"label": "Helderheid", "sub": f"{self.bright}%",
+                         "step": (lambda: self.change_brightness(-10), lambda: self.change_brightness(10))})
+        rows += [
+            {"label": "Weer", "sub": app.weather_place()["name"] if app.weather_place()
+             else "Plaats instellen voor het weer bovenin", "action": app.open_weather},
+            {"label": "Wekker", "sub": A.summary(A.config(app.lib.state)),
+             "action": lambda: app.push(AlarmScreen(app))},
+            {"label": "Eerder gespeeld", "sub": f"De laatste {len(app.history)} nummers" if app.history
+             else "Nummers die je hebt gehoord", "action": lambda: app.push(HistoryScreen(app))},
             {"label": "Zenders beheren", "sub": f"{len(app.lib.stations)} zenders · volgorde en verwijderen",
              "action": lambda: app.push(ManageScreen(app))},
             {"label": "Scherm uit", "sub": "De radio speelt door · tik op het scherm om het weer aan te zetten",
@@ -792,6 +852,9 @@ class SettingsScreen(MenuScreen):
             {"label": "Scherm draaien", "sub": f"Nu {rot}°", "action": app.rotate},
             {"label": "Automatisch afspelen bij aanzetten",
              "sub": "Aan" if app.lib.state.get("autoplay", True) else "Uit", "action": self.toggle_autoplay},
+            {"label": "Scrollrichting",
+             "sub": "Omgedraaid" if app.lib.state.get("scroll_invert") else "Normaal · touchpad zoals op Windows",
+             "action": self.toggle_scroll},
         ]
         rows.append({"label": "Bijwerken", "sub": f"Radio OS {VERSION} · zoeken naar een nieuwe versie",
                      "action": lambda: app.push(UpdateScreen(app))})
@@ -808,10 +871,173 @@ class SettingsScreen(MenuScreen):
         ]
         return rows
 
+    def toggle_scroll(self):
+        st = self.app.lib.state
+        st["scroll_invert"] = not st.get("scroll_invert", False)
+        self.app.lib.save_state()
+
     def toggle_autoplay(self):
         st = self.app.lib.state
         st["autoplay"] = not st.get("autoplay", True)
         self.app.lib.save_state()
+
+
+class AlarmScreen(MenuScreen):
+    title = "Wekker"
+
+    def cfg(self):
+        return A.config(self.app.lib.state)
+
+    def change(self, **kw):
+        cfg = self.cfg()
+        cfg.update(kw)
+        self.app.lib.state["alarm"] = cfg
+        self.app.lib.save_state()
+        self.app.alarm_changed()
+
+    def shift(self, minutes):
+        cfg = self.cfg()
+        total = (cfg["hour"] * 60 + cfg["minute"] + minutes) % (24 * 60)
+        self.change(hour=total // 60, minute=total % 60)
+
+    def next_days(self):
+        cfg = self.cfg()
+        self.change(days=A.DAY_ORDER[(A.DAY_ORDER.index(cfg["days"]) + 1) % len(A.DAY_ORDER)])
+
+    def station(self, cfg):
+        if cfg["url"]:
+            return {"url": cfg["url"], "name": cfg["name"] or "Radio"}
+        return self.app.alarm_default_station()
+
+    def rows(self):
+        app = self.app
+        cfg = self.cfg()
+        st = self.station(cfg)
+        on = cfg["on"]
+        nxt = A.next_time(cfg, datetime.datetime.now())
+        status = f"Gaat {A.until_text(nxt, datetime.datetime.now())}" if nxt else "Tik om de wekker aan te zetten"
+        return [
+            {"label": "Wekker aan" if on else "Wekker uit", "sub": status, "style": "accent" if on else None,
+             "action": lambda: self.change(on=not on)},
+            {"label": f"Tijd: {A.time_text(cfg)}", "sub": "Uur", "step": (lambda: self.shift(-60),
+                                                                       lambda: self.shift(60))},
+            {"label": f"Tijd: {A.time_text(cfg)}", "sub": "Minuten (per 5)",
+             "step": (lambda: self.shift(-5), lambda: self.shift(5))},
+            {"label": "Dagen", "sub": A.DAYS[cfg["days"]][0], "action": self.next_days},
+            {"label": "Zender", "sub": st["name"] if st else "Geen zenders",
+             "action": lambda: app.push(StationPickScreen(app, lambda s: self.change(url=s["url"], name=s["name"])))},
+            {"label": "Volume", "sub": f"{cfg['volume']}% · loopt in een minuut rustig op",
+             "step": (lambda: self.change(volume=max(10, cfg["volume"] - 10)),
+                      lambda: self.change(volume=min(100, cfg["volume"] + 10)))},
+            {"label": "Nu testen", "sub": "Laat de wekker meteen afgaan", "action": app.fire_alarm},
+        ]
+
+
+class WeatherScreen(MenuScreen):
+    def __init__(self, app):
+        super().__init__(app)
+        app.refresh_weather()
+
+    @property
+    def title(self):
+        place = self.app.weather_place()
+        return f"Weer in {place['name']}" if place else "Weer"
+
+    def layout(self, w, h):
+        super().layout(w, h)
+        self.btn_place = self.header_button("Andere plaats", self.app.ask_weather_place)
+        self.buttons.append(self.btn_place)
+
+    def rows(self):
+        wx = self.app.weather
+        if not wx:
+            return [{"label": "Weer ophalen…" if self.app.net[0] in ("wifi", "ethernet")
+                     else "Geen internet – het weer volgt als er verbinding is", "info": True}]
+        desc = W.describe(wx["code"], wx["is_day"])[0]
+        wind = f" · wind {round(wx['wind'])} km/u" if wx.get("wind") is not None else ""
+        rows = [{"label": f"Nu {W.temp_text(wx['temp'])} · {desc}", "sub": f"Bijgewerkt om {wx['at']}{wind}",
+                 "icon": W.describe(wx["code"], wx["is_day"])[1]}]
+        names = ["Vandaag", "Morgen"]
+        for i, d in enumerate(wx["days"]):
+            try:
+                day = datetime.date.fromisoformat(d["date"])
+                name = names[i] if i < len(names) else W.DAYS_LONG[day.weekday()].capitalize()
+            except ValueError:
+                name = d["date"]
+            rain = f" · {d['rain']}% kans op regen" if d.get("rain") is not None else ""
+            rows.append({"label": f"{name}: {W.temp_text(d['max'])} / {W.temp_text(d['min'])}",
+                         "sub": W.describe(d["code"])[0] + rain, "icon": W.describe(d["code"])[1]})
+        rows.append({"label": "Weergegevens: Open-Meteo.com", "info": True})
+        return rows
+
+    def draw_row(self, surf, rect, row, i):
+        if row.get("info"):
+            draw_info_row(surf, self.app, rect, row)
+            return
+        super().draw_row(surf, rect, row, i)
+        if row.get("icon"):
+            inner = rect.inflate(-self.app.u * 0.6, -self.app.u * 0.6)
+            draw_weather_icon(surf, row["icon"], pygame.Rect(inner.right - inner.h - self.app.u * 2, inner.y,
+                                                             inner.h, inner.h))
+
+    def draw(self, surf):
+        super().draw(surf)
+        self.btn_place.draw(surf, self.app, self.app.pressed(self.btn_place.rect))
+
+
+class PlacePickScreen(MenuScreen):
+    title = "Welke plaats?"
+
+    def __init__(self, app, places):
+        super().__init__(app)
+        self.places = places
+
+    def rows(self):
+        return [{"label": p["name"], "sub": p["detail"], "place": p} for p in self.places]
+
+    def tap_row(self, i, row, pos, rect):
+        self.app.pop()
+        self.app.set_weather_place(row["place"])
+
+
+class StationPickScreen(MenuScreen):
+    title = "Kies een zender"
+
+    def __init__(self, app, on_pick):
+        super().__init__(app)
+        self.on_pick = on_pick
+
+    def rows(self):
+        return [{"label": st["name"], "sub": st.get("info", ""), "station": st} for st in self.app.lib.stations]
+
+    def tap_row(self, i, row, pos, rect):
+        self.app.pop()
+        self.on_pick(row["station"])
+
+
+class HistoryScreen(MenuScreen):
+    title = "Eerder gespeeld"
+
+    def rows(self):
+        items = list(reversed(self.app.history))
+        if not items:
+            return [{"label": "Nog niets gehoord. Zenders die titels meesturen verschijnen hier.", "info": True}]
+        return [{"label": it["title"], "sub": f"{it.get('time', '')} · {it.get('station', '')}", "item": it}
+                for it in items]
+
+    def draw_row(self, surf, rect, row, i):
+        if row.get("info"):
+            draw_info_row(surf, self.app, rect, row)
+            return
+        super().draw_row(surf, rect, row, i)
+
+    def tap_row(self, i, row, pos, rect):
+        it = row.get("item")
+        if it and it.get("url"):
+            app = self.app
+            j = app.lib.index_of(it["url"])
+            app.play_station(app.lib.stations[j] if j >= 0 else {"url": it["url"], "name": it.get("station") or "Radio"})
+            app.toast(f"{it.get('station') or 'Zender'} speelt")
 
 
 class ManageScreen(MenuScreen):
@@ -1448,6 +1674,58 @@ class InstallScreen(HelperRun, MenuScreen):
 
 
 # =================================================================== dialogen
+def draw_weather_icon(surf, kind, rect):
+    """Eenvoudige weericonen: sun, moon, partly, partly-night, cloud, fog, rain, snow, storm."""
+    u = max(1.0, rect.h / 10.0)
+    cx, cy = rect.center
+    sun_col, cloud_col, dark_cloud = (255, 196, 61), (205, 212, 222), (150, 158, 170)
+
+    def sun(x, y, r):
+        for k in range(8):
+            a = k * math.pi / 4
+            pygame.draw.line(surf, sun_col, (x + math.cos(a) * r * 1.35, y + math.sin(a) * r * 1.35),
+                             (x + math.cos(a) * r * 1.75, y + math.sin(a) * r * 1.75), max(1, int(u * 0.6)))
+        pygame.draw.circle(surf, sun_col, (x, y), r)
+
+    def moon(x, y, r):
+        pygame.draw.circle(surf, (230, 230, 210), (x, y), r)
+        pygame.draw.circle(surf, PANEL, (x + r * 0.45, y - r * 0.3), r * 0.85)
+
+    def cloud(x, y, w, col):
+        h = w * 0.42
+        pygame.draw.circle(surf, col, (x - w * 0.22, y), h * 0.55)
+        pygame.draw.circle(surf, col, (x + w * 0.05, y - h * 0.3), h * 0.75)
+        pygame.draw.circle(surf, col, (x + w * 0.3, y + h * 0.05), h * 0.5)
+        pygame.draw.rect(surf, col, (x - w * 0.22, y, w * 0.52, h * 0.55))
+
+    if kind == "sun":
+        sun(cx, cy, rect.h * 0.24)
+    elif kind == "moon":
+        moon(cx, cy, rect.h * 0.3)
+    elif kind in ("partly", "partly-night"):
+        (sun if kind == "partly" else moon)(cx - rect.w * 0.12, cy - rect.h * 0.12, rect.h * 0.2)
+        cloud(cx + rect.w * 0.05, cy + rect.h * 0.12, rect.w * 0.62, cloud_col)
+    else:
+        top = cy - rect.h * (0.1 if kind in ("rain", "snow", "storm") else 0)
+        cloud(cx, top, rect.w * 0.78, dark_cloud if kind in ("rain", "storm") else cloud_col)
+        y0 = top + rect.h * 0.28
+        if kind == "rain":
+            for dx in (-0.22, 0, 0.22):
+                x = cx + rect.w * dx
+                pygame.draw.line(surf, (90, 160, 255), (x, y0), (x - u * 1.2, y0 + u * 2.5), max(1, int(u * 0.7)))
+        elif kind == "snow":
+            for dx in (-0.22, 0, 0.22):
+                pygame.draw.circle(surf, TEXT, (cx + rect.w * dx, y0 + u * 1.5), max(1, u * 0.7))
+        elif kind == "storm":
+            pts = [(cx + u, y0), (cx - u * 1.2, y0 + u * 2.2), (cx + u * 0.2, y0 + u * 2.2), (cx - u, y0 + u * 4.2),
+                   (cx + u * 2, y0 + u * 1.4), (cx + u * 0.6, y0 + u * 1.4)]
+            pygame.draw.polygon(surf, sun_col, pts)
+        elif kind == "fog":
+            for k in range(3):
+                y = cy + rect.h * (0.05 + k * 0.13)
+                pygame.draw.line(surf, MUTED, (cx - rect.w * 0.35, y), (cx + rect.w * 0.35, y), max(1, int(u * 0.7)))
+
+
 class Dialog:
     def __init__(self, app, title, message, buttons):
         self.app, self.title, self.message = app, title, message
@@ -1533,6 +1811,15 @@ class App:
         self.press_pos = None
         self.down_pos = None
         self.dragging = False
+        self.touchpad_until = 0.0
+        self.weather = None
+        self._next_weather = 0
+        self.history = S.load_history()
+        self._last_title = None
+        self.alarm_next = None
+        self.alarm_fade = None
+        self.snooze_at = None
+        self.alarm_changed()
         self.running = True
         self._bg_results = queue.Queue()
         self._state_dirty_at = None
@@ -1704,6 +1991,7 @@ class App:
         self.play_station(sts[i])
 
     def set_volume(self, v):
+        self.alarm_fade = None  # zelf aan het volume gedraaid: wekker niet verder laten oplopen
         self.player.set_volume(v)
         self.lib.state["volume"] = self.player.volume
         self._state_dirty_at = time.monotonic() + 2
@@ -1720,6 +2008,136 @@ class App:
         else:
             self.sleep_until = None
             self.toast("Slaaptimer uit")
+
+    # ---------------------------------------------------------- weer
+    def weather_place(self):
+        p = self.lib.state.get("weather")
+        return p if isinstance(p, dict) and "lat" in p and "lon" in p else None
+
+    def open_weather(self):
+        if self.weather_place():
+            self.push(WeatherScreen(self))
+        else:
+            self.ask_weather_place()
+
+    def ask_weather_place(self):
+        self.push(TextInputScreen(self, "Plaats voor het weer", on_ok=self.search_weather_place))
+
+    def search_weather_place(self, name):
+        if not name.strip():
+            return
+
+        def done(res, err):
+            if err:
+                self.toast("Zoeken mislukt – is er internet?", bad=True)
+            elif not res:
+                self.toast(f"Geen plaats gevonden met de naam {name}", bad=True)
+            elif len(res) == 1:
+                self.set_weather_place(res[0])
+            else:
+                self.push(PlacePickScreen(self, res))
+
+        self.run_bg(lambda: W.geocode(name), done, busy="Plaats zoeken…")
+
+    def set_weather_place(self, place):
+        self.lib.state["weather"] = place
+        self.lib.save_state()
+        self.weather = None
+        self.toast(f"Weer voor {place['name']}")
+        if not isinstance(self.screen, WeatherScreen):
+            self.push(WeatherScreen(self))
+        self.refresh_weather()
+
+    def refresh_weather(self):
+        self._next_weather = 0
+
+    def weather_tick(self, now):
+        place = self.weather_place()
+        if not place or now < self._next_weather or self.net[0] not in ("wifi", "ethernet"):
+            return
+        self._next_weather = now + 300  # bij een fout over 5 minuten opnieuw
+
+        def done(res, err):
+            if res:
+                res["at"] = time.strftime("%H:%M")
+                self.weather = res
+                self._next_weather = time.monotonic() + W.REFRESH_S
+            elif err:
+                log.info("weer ophalen mislukt: %s", err)
+
+        self.run_bg(lambda: W.forecast(place["lat"], place["lon"]), done)
+
+    # ---------------------------------------------------------- wekker
+    def alarm_changed(self):
+        self.alarm_next = A.next_time(A.config(self.lib.state), datetime.datetime.now())
+
+    def alarm_default_station(self):
+        url = self.lib.state.get("last_url")
+        i = self.lib.index_of(url) if url else -1
+        if i >= 0:
+            return self.lib.stations[i]
+        return self.lib.stations[0] if self.lib.stations else None
+
+    def fire_alarm(self):
+        cfg = A.config(self.lib.state)
+        st = None
+        if cfg["url"]:
+            i = self.lib.index_of(cfg["url"])
+            st = self.lib.stations[i] if i >= 0 else {"url": cfg["url"], "name": cfg["name"] or "Radio"}
+        st = st or self.alarm_default_station()
+        if not st:
+            return
+        if self.dark:
+            self.screen_on()
+        while len(self.stack) > 1:
+            self.pop()
+        self.sleep_until, self.sleep_index = None, 0
+        self.player.set_volume(A.START_VOLUME)
+        self.play_station(st, save=False)
+        self.alarm_fade = (time.monotonic(), A.START_VOLUME, cfg["volume"])
+        self.dialog = Dialog(self, "Goedemorgen!", f"Wekker {time.strftime('%H:%M')} · {st['name']}",
+                             [("Sluimeren", self.snooze, "normal"), ("Stoppen", self.stop_alarm, "normal"),
+                              ("Luisteren", None, "accent")])
+
+    def stop_alarm(self):
+        self.alarm_fade = None
+        self.player.stop()
+
+    def snooze(self):
+        self.player.stop()
+        self.alarm_fade = None
+        self.snooze_at = time.monotonic() + A.SNOOZE_MIN * 60
+        self.toast(f"Wekker gaat over {A.SNOOZE_MIN} minuten weer af")
+
+    def alarm_tick(self, now):
+        if self.alarm_next and datetime.datetime.now() >= self.alarm_next:
+            late = (datetime.datetime.now() - self.alarm_next).total_seconds()
+            self.alarm_changed()
+            if late < 300:  # niet alsnog afgaan als de computer lang uit of bevroren was
+                self.fire_alarm()
+        if self.snooze_at and now >= self.snooze_at:
+            self.snooze_at = None
+            self.fire_alarm()
+        if self.alarm_fade:
+            t0, start, target = self.alarm_fade
+            frac = max(0.0, min(1.0, (now - t0) / A.FADE_S))
+            vol = int(start + (target - start) * frac)
+            if vol != self.player.volume:
+                self.player.set_volume(vol)
+            if frac >= 1.0:
+                self.alarm_fade = None
+
+    def record_title(self):
+        t = (self.player.title or "").strip()
+        if not t or t == self._last_title:
+            return
+        self._last_title = t
+        if t == self.current_name or t.lower().startswith(("http://", "https://")):
+            return
+        self.history.append({"title": t, "station": self.current_name or "", "url": self.current_url,
+                             "time": time.strftime("%H:%M")})
+        del self.history[:-S.HISTORY_MAX]
+        S.save_history(self.history)
 
     def screen_off(self):
         self.pop()  # terug naar het hoofdscherm voor als het scherm weer aangaat
@@ -1777,11 +2195,29 @@ class App:
             self.press_pos = self.down_pos = None
             self.dragging = False
         elif ev.type == pygame.MOUSEWHEEL and not self.dialog:
-            self.screen.drag(self.last_mouse(), ev.y * self.u * 8)
+            dy = self.wheel_scroll(ev)
+            if dy:
+                self.screen.drag(self.last_mouse(), dy)
         elif ev.type == pygame.TEXTINPUT and not self.dialog:
             self.screen.text(ev.text)
         elif ev.type == pygame.KEYDOWN:
             self.key(ev)
+
+    def wheel_scroll(self, ev):
+        """Scrollwiel of touchpad -> verschuiving in pixels. Een muiswiel geeft hele stappen,
+        een touchpad (twee vingers) kommagetallen. Het touchpad scrollt 'natuurlijk' zoals op
+        Windows en een telefoon: de inhoud volgt de vingers. Instelling 'Scrollrichting' draait alles om."""
+        y = float(getattr(ev, "precise_y", ev.y) or ev.y)
+        now = time.monotonic()
+        if y != int(y):
+            self.touchpad_until = now + 1.0  # de hele beweging als touchpad behandelen
+        if now < self.touchpad_until:
+            dy = -y * self.u * 3
+        else:
+            dy = y * self.u * 8
+        if self.lib.state.get("scroll_invert"):
+            dy = -dy
+        return dy
 
     def last_mouse(self):
         return self.to_logical(pygame.mouse.get_pos())
@@ -1846,6 +2282,9 @@ class App:
             self._next_battery = now + 30
             self.battery = SYS.battery()
         self.logos.poll()
+        self.alarm_tick(now)
+        self.weather_tick(now)
+        self.record_title()
         if self.sleep_until and now >= self.sleep_until:
             self.sleep_until, self.sleep_index = None, 0
             self.player.stop()

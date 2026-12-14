@@ -18,7 +18,30 @@ DEFAULT_STATE = {
     "last_name": None,
     "rotation": 0,
     "autoplay": True,
+    "scroll_invert": False,
 }
+
+
+HISTORY_MAX = 100
+
+
+def load_history():
+    try:
+        with open(os.path.join(config_dir(), "history.json"), encoding="utf-8") as f:
+            items = json.load(f)
+        return [i for i in items if isinstance(i, dict) and i.get("title")][-HISTORY_MAX:]
+    except (OSError, ValueError):
+        return []
+
+
+def save_history(items):
+    path = os.path.join(config_dir(), "history.json")
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(items[-HISTORY_MAX:], f, ensure_ascii=False)
+        os.replace(path + ".tmp", path)
+    except OSError as exc:
+        log.warning("geschiedenis niet bewaard: %s", exc)
 
 
 def config_dir():

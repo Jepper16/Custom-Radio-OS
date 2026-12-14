@@ -27,6 +27,14 @@ the radio runs from the internal disk, without the stick.
 - **Search stations** by name, or pick from *Popular in the Netherlands/Belgium*. Tap **+** to save a station.
 - **Manage stations**: change the order, delete stations or restore the default list.
 - **Sleep timer** of 15, 30, 60 or 90 minutes.
+- **Alarm clock**: wake up to a station of your choice, every day, on weekdays or at weekends.
+  The volume rises slowly over a minute; snooze gives you 9 more minutes. The device must stay on
+  (the screen can be off).
+- **Recently played**: a list of the songs you heard, with station and time. Tap one to play that station again.
+- **Brightness** of the screen, adjustable under Settings.
+- **Date and weather** in the top bar. Set your town under **Instellingen → Weer** (Settings → Weather);
+  tap the weather for today and the next two days. Weather data comes from [Open-Meteo](https://open-meteo.com/)
+  (free, no account). The Wi-Fi name is shown under Settings; the top bar only warns when there is no network.
 - **Screen off** for the night: the radio keeps playing. Tap the screen to turn it back on.
 - **Autoplay**: after power-on, the last station you picked starts playing right away.
 - **Reconnect**: if the stream or the Wi-Fi drops, the radio retries on its own.
@@ -38,6 +46,8 @@ the radio runs from the internal disk, without the stick.
   release from GitHub and installs it on the next restart. Stations, Wi-Fi and Bluetooth devices are kept.
 - **Boot screen** with the Radio OS logo and a progress bar instead of text messages.
 - **Rotate the screen** in steps of 90°. Handy for tablets with a portrait screen.
+- **Scrolling** with a touchpad works like on Windows (the content follows your fingers); a mouse wheel
+  scrolls the usual way. **Instellingen → Scrollrichting** (Scroll direction) flips both.
 - **Controls** by touchscreen, mouse or keyboard:
   - ← → picks another station, ↑ ↓ changes the volume, space plays or stops.
   - Media keys and volume buttons work too.
