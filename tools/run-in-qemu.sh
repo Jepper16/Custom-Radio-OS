@@ -55,6 +55,10 @@ while True:
     except OSError:
         time.sleep(0.2)
 for at, path in ([(early, early_shot)] if early else []) + [(late, shot)]:
+    if path == shot:
+        # zoals iemand die even een toets indrukt: haalt het klokscherm (na 5 min niets doen) weg
+        time.sleep(max(0.0, at - 5 - (time.monotonic() - t0)))
+        s.sendall(b"sendkey shift\n")
     time.sleep(max(0.0, at - (time.monotonic() - t0)))
     s.sendall(f"screendump {path}\n".encode()); time.sleep(2)
 s.sendall(b"quit\n"); time.sleep(1)
