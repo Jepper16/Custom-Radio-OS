@@ -9,6 +9,8 @@ export PYGAME_HIDE_SUPPORT_PROMPT=1
 export XDG_SESSION_TYPE=wayland
 export WLR_LIBINPUT_NO_DEVICES=1
 export XKB_DEFAULT_LAYOUT=us
+# SDL: geen libdecor (zonder plugin blijft het venster in cage onzichtbaar = zwart scherm)
+export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0
 
 LOGDIR="$HOME/.cache/radio-os"
 mkdir -p "$LOGDIR"

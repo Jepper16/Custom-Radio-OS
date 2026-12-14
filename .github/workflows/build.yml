@@ -29,9 +29,30 @@ jobs:
       - name: Tests
         run: python -m pytest -q tests
 
+  screen:
+    name: Schermtest (Debian 13)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Radio-app in cage, schermafdruk met grim
+        shell: bash
+        run: |
+          if ! tools/screen-test.sh /tmp/screen-test; then
+            echo "::error title=Schermtest::$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' /tmp/screen-test/summary.txt)"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-test
+          path: /tmp/screen-test/**/*.png
+          if-no-files-found: ignore
+
   iso:
     name: ISO bouwen
-    needs: test
+    needs: [test, screen]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

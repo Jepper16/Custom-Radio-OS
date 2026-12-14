@@ -1163,6 +1163,9 @@ class Dialog:
 class App:
     def __init__(self, windowed=False, size=None):
         os.environ.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+        # Zonder libdecor-plugin wordt het venster in cage nooit zichtbaar (zwart scherm):
+        # gebruik direct xdg-shell, cage tekent toch geen vensterranden.
+        os.environ.setdefault("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0")
         pygame.init()
         pygame.display.set_caption("Radio")
         self.lib = S.Library()
@@ -1245,6 +1248,30 @@ class App:
         if self.rotation == 270:
             return (dh - 1 - y, x)
         return (x, y)
+
+    def _log_dir(self):
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+        return os.path.join(base, "radio-os")
+
+    def _self_snapshot(self, frames, started):
+        """Foutzoeken: wat de app zelf denkt te tonen (los van de compositor)."""
+        log.info("%d beelden in %.0f s", frames, time.monotonic() - started)
+        try:
+            pygame.image.save(self.display, os.path.join(self._log_dir(), "app.png"))
+        except Exception as exc:
+            log.warning("app-schermafdruk mislukt: %s", exc)
+
+    def _watchdog(self, frames):
+        """Foutzoeken: als de app na 20 s nog geen beeld getekend heeft, schrijf dan op waar hij hangt."""
+        time.sleep(20)
+        if frames() == 0:
+            import faulthandler
+            log.error("na 20 s nog geen beeld getekend; stacktrace volgt in hang.txt")
+            try:
+                with open(os.path.join(self._log_dir(), "hang.txt"), "w") as f:
+                    faulthandler.dump_traceback(f, all_threads=True)
+            except OSError:
+                pass
 
     def present(self):
         if self.rotation:
@@ -1516,9 +1543,23 @@ class App:
         self.present()
 
     def run(self):
+        frames = 0
+        started = time.monotonic()
+        snap_at = started + 20
+        info = pygame.display.Info()
+        log.info("start: video=%s scherm=%sx%s venster=%s sdl=%s pygame=%s", pygame.display.get_driver(),
+                 info.current_w, info.current_h, self.display.get_size(), pygame.get_sdl_version(),
+                 pygame.version.ver)
+        threading.Thread(target=self._watchdog, args=(lambda: frames,), daemon=True).start()
         try:
             while self.running:
                 self.step()
+                frames += 1
+                if frames == 1:
+                    log.info("eerste beeld getekend")
+                if snap_at and time.monotonic() >= snap_at:
+                    snap_at = None
+                    self._self_snapshot(frames, started)
                 self.clock.tick(20)
         finally:
             self.lib.save_state()
