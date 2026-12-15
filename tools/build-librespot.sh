@@ -16,7 +16,7 @@ DIST="${DIST:-trixie}"
 REPO=https://github.com/librespot-org/librespot
 BASE=15e02e86c72d96dd39d548e3749f00abe39ffdde              # dev, 7 nov 2026
 PATCHES="1844:c4925182f54d2e00e2b9ab022111e2f510e34d9b 1799:75df44938741f8283748a357720a5f7a47b94cdf"
-TAG="dev-${BASE:0:8}-pr1844-pr1799"
+TAG="dev-${BASE:0:8}-pr1844-pr1799-2"
 FEATURES="pulseaudio-backend,with-libmdns,rustls-tls-webpki-roots"
 OUT="$ROOT/live/includes.chroot/usr/lib/radio-os/librespot"
 CACHE="${LIBRESPOT_CACHE:-$ROOT/build/librespot}"
@@ -46,6 +46,11 @@ else
                 git checkout --ours CHANGELOG.md && git add CHANGELOG.md && git commit -q --no-edit
             fi
         done
+        # #1844 geeft AesKey een foutcode mee; #1799 controleert nog op de vorm zonder code
+        sed -i -e "s/Some(AudioKeyError::AesKey)/Some(AudioKeyError::AesKey(_))/" \
+            -e "s/Error::unavailable(AudioKeyError::AesKey);/Error::unavailable(AudioKeyError::AesKey(1));/" \
+            playback/src/player.rs
+        grep -q "Some(AudioKeyError::AesKey(_))" playback/src/player.rs
         cargo build --release --locked --no-default-features --features '"$FEATURES"'
         strip target/release/librespot
         install -m 755 target/release/librespot /out/librespot-'"$TAG"'

@@ -70,7 +70,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: build/librespot
-          key: librespot-dev-15e02e86-pr1844-pr1799-trixie
+          key: librespot-dev-15e02e86-pr1844-pr1799-2-trixie
       - name: Spotify Connect (librespot) bouwen
         run: tools/build-librespot.sh
       - name: Bouwen (in Debian-container)
