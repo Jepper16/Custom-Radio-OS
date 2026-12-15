@@ -298,57 +298,6 @@ def test_wifi_wrong_password_asks_again(monkeypatch):
     assert isinstance(app.screen, ui.WifiScreen)
 
 
-def test_alarm_next_time():
-    import datetime as dt
-    from radio_os import alarm as AL
-    cfg = AL.config({"alarm": {"on": True, "hour": 7, "minute": 30, "days": "weekdays"}})
-    fri = dt.datetime(2026, 12, 18, 8, 0)  # vrijdag, na de wektijd
-    assert AL.next_time(cfg, fri) == dt.datetime(2026, 12, 21, 7, 30)  # maandag
-    assert AL.next_time(cfg, dt.datetime(2026, 12, 18, 7, 0)) == dt.datetime(2026, 12, 18, 7, 30)
-    assert AL.next_time(dict(cfg, days="weekend"), fri) == dt.datetime(2026, 12, 19, 7, 30)
-    assert AL.next_time(dict(cfg, on=False), fri) is None
-    assert AL.summary(cfg) == "07:30 · Werkdagen (ma–vr)"
-    assert AL.until_text(dt.datetime(2026, 12, 18, 9, 5), fri) == "over 1 uur en 5 min"
-
-
-def test_alarm_screen_and_firing(monkeypatch):
-    import datetime as dt
-    app = make_app()
-    scr = ui.AlarmScreen(app)
-    app.push(scr)
-    app.step()
-    scr.rows()[0]["action"]()          # aan
-    scr.rows()[1]["step"][1]()         # uur +1  -> 08:00
-    scr.rows()[2]["step"][0]()         # min -5  -> 07:55
-    scr.rows()[5]["step"][1]()         # volume 50
-    cfg = app.lib.state["alarms"][0]
-    assert cfg["on"] and (cfg["hour"], cfg["minute"], cfg["volume"]) == (7, 55, 50)
-    assert app.alarm_next is not None
-    for _ in range(3):
-        app.step()
-    # het moment is daar
-    app.alarm_next = dt.datetime.now() - dt.timedelta(seconds=1)
-    app.dark = True
-    app.step()
-    assert not app.dark and isinstance(app.screen, ui.MainScreen) and app.dialog is not None
-    assert app.current_url and app.player.volume == 5 and app.alarm_fade
-    app.alarm_fade = (time.monotonic() - 61, 5, 50)
-    app.step()
-    assert app.player.volume == 50 and app.alarm_fade is None
-    # sluimeren
-    app.dialog.buttons[0].action()
-    assert app.dialog is None and app.snooze_at and app.player.want_url is None
-    app.snooze_at = time.monotonic() - 1
-    app.step()
-    assert app.player.want_url and app.dialog is not None
-    # te laat (computer stond uit): niet alsnog afgaan
-    app.dialog = None
-    app.player.stop()
-    app.alarm_next = dt.datetime.now() - dt.timedelta(hours=2)
-    app.step()
-    assert app.dialog is None and app.alarm_next > dt.datetime.now()
-
-
 def test_history_records_titles():
     app = make_app()
     app.history.clear()
@@ -639,92 +588,19 @@ def test_settings_survive_restart():
     """Alle instellingen moeten na een herstart terugkomen (niet alleen de oude sleutels)."""
     app = make_app()
     st = app.lib.state
-    st.update({"alarms": [{"on": True, "hour": 6, "minute": 45, "days": "all", "volume": 30}], "night": 23,
+    st.update({"night": 23, "theme": "groen",
                "weather": {"name": "Gent", "detail": "Vlaanderen, België", "lat": 51.05, "lon": 3.72},
                "output": {"sonos": "RINCON_X", "name": "Keuken"}, "news": "vrt", "idle_clock": 15,
                "scroll_invert": True})
     app.lib.save_state()
     again = S.Library().state
-    for key in ("alarms", "night", "weather", "output", "news", "idle_clock", "scroll_invert"):
+    for key in ("night", "theme", "weather", "output", "news", "idle_clock", "scroll_invert"):
         assert again[key] == st[key], key
-    again.update({"alarms": None, "night": 0, "weather": None, "output": None, "news": "nos", "idle_clock": 5,
+    again.update({"night": 0, "theme": "oranje", "weather": None, "output": None, "news": "nos", "idle_clock": 5,
                   "scroll_invert": False})
     lib = S.Library()
     lib.state = again
     lib.save_state()
-
-
-def test_old_alarm_becomes_first_of_list():
-    from radio_os import alarm as AL
-    st = {"alarm": {"on": True, "hour": 6, "minute": 30, "days": "weekdays"}, "alarms": None}
-    items = AL.alarms(st)
-    assert len(items) == 1 and (items[0]["hour"], items[0]["minute"]) == (6, 30)
-    AL.save(st, items + [AL.normalize({"on": True, "hour": 9, "days": "weekend"})])
-    assert st["alarm"] is None and len(AL.alarms(st)) == 2
-
-
-def test_multiple_alarms_and_skip():
-    import datetime as dt
-    from radio_os import alarm as AL
-    st = {"alarms": [{"on": True, "hour": 7, "minute": 0, "days": "weekdays"},
-                     {"on": True, "hour": 9, "minute": 30, "days": "weekend"},
-                     {"on": False, "hour": 5, "minute": 0, "days": "all"}]}
-    fri = dt.datetime(2026, 12, 18, 8, 0)            # vrijdag
-    assert AL.next_alarm(st, fri) == (dt.datetime(2026, 12, 19, 9, 30), 1)
-    thu = dt.datetime(2026, 12, 17, 22, 0)           # donderdagavond: morgen vrij
-    t, i = AL.next_alarm(st, thu)
-    assert (t, i) == (dt.datetime(2026, 12, 18, 7, 0), 0)
-    items = AL.alarms(st)
-    AL.skip_next(items[0], thu)
-    AL.save(st, items)
-    assert AL.skipped(AL.alarms(st)[0], thu) == dt.date(2026, 12, 18)
-    assert AL.next_alarm(st, thu) == (dt.datetime(2026, 12, 19, 9, 30), 1)
-    # maandag gaat hij gewoon weer
-    assert AL.next_time(AL.alarms(st)[0], dt.datetime(2026, 12, 18, 12, 0)) == dt.datetime(2026, 12, 21, 7, 0)
-    assert "2 wekkers aan" in AL.overview(st, thu) and "overgeslagen" in AL.overview(st, thu)
-    assert AL.overview({"alarms": []}, thu) == "Uit"
-
-
-def test_alarm_list_screen(monkeypatch):
-    app = make_app()
-    app.lib.state["alarms"] = None
-    app.lib.state["alarm"] = None
-    scr = ui.AlarmListScreen(app)
-    app.push(scr)
-    app.step()
-    [row] = scr.rows()
-    assert row["label"] == "Wekker toevoegen"
-    row["action"]()                                   # eerste wekker, opent meteen
-    assert isinstance(app.screen, ui.AlarmScreen)
-    app.pop()
-    add = [r for r in scr.rows() if r["label"] == "Wekker toevoegen"][0]
-    add["action"]()                                   # tweede wekker, twee uur later
-    app.pop()
-    items = app.lib.state["alarms"]
-    assert len(items) == 2 and items[1]["hour"] == (items[0]["hour"] + 2) % 24
-    assert app.alarm_next is not None
-    rows = scr.rows()
-    assert rows[0]["label"] == "Volgende wekker overslaan"
-    first = app.alarm_next
-    rows[0]["action"]()
-    assert scr.rows()[0]["label"] == "Toch wekken" and app.alarm_next != first
-    scr.rows()[0]["action"]()
-    assert app.alarm_next == first
-    # de tweede wekker testen en verwijderen
-    edit = ui.AlarmScreen(app, 1)
-    app.push(edit)
-    test_row = [r for r in edit.rows() if r["label"] == "Nu testen"][0]
-    test_row["action"]()
-    assert app.dialog is not None and app.alarm_fired == 1
-    app.dialog = None
-    app.player.stop()
-    app.push(edit)
-    [r for r in edit.rows() if r["label"] == "Wekker verwijderen"][0]["action"]()
-    app.dialog.buttons[-1].action()
-    app.dialog = None
-    assert len(app.lib.state["alarms"]) == 1
-    app.lib.state["alarms"] = None
-    app.lib.save_state()
 
 
 def test_sleep_timer_fades_out():
@@ -938,3 +814,178 @@ def test_app_uses_direct_touch():
     app.step()
     assert isinstance(app.screen, ui.SettingsScreen) and app.touch_released == 1
     app.touch_input = None
+
+
+def test_themes():
+    app = make_app()
+    settings = ui.SettingsScreen(app)
+    app.push(settings)
+    assert app.theme == "oranje" and ui.ACCENT == (255, 138, 61)
+    row = [r for r in settings.rows() if r["label"] == "Thema"][0]
+    assert row["sub"] == "Oranje"
+    seen = []
+    for _ in range(len(ui.THEME_ORDER)):
+        settings.next_theme()
+        app.step()
+        seen.append((app.theme, ui.ACCENT, ui.BG))
+    assert [t for t, _, _ in seen] == ["blauw", "groen", "licht", "oranje"]
+    assert seen[0][1] != seen[1][1] and sum(seen[2][2]) > 600          # licht: lichte achtergrond
+    assert app.canvas.get_at((2, app.h - 2))[:3] == ui.BG
+    settings.next_theme()                                             # blauw, bewaard
+    assert S.Library().state["theme"] == "blauw"
+    assert make_app().theme == "blauw" and ui.ACCENT == ui.THEMES["blauw"][1]["ACCENT"]
+    app.set_theme("oranje")
+    assert ui.apply_theme("bestaat-niet") == "oranje"
+
+
+def test_logo_from_station_website(monkeypatch):
+    """Geen logo op radio-browser: dan het (grootste) icoon van de website van de zender."""
+    import http.server
+    import threading
+    png = open(os.path.join(ROOT, "docs", "home.png"), "rb").read()[:4000]
+    pages = {
+        "/": b'<html><head><link rel="icon" href="/fav-16.png" sizes="16x16">'
+             b'<link rel="apple-touch-icon" href="/touch.png" sizes="180x180">'
+             b'<meta property="og:image" content="/banner.jpg"></head></html>',
+        "/touch.png": png,
+        "/kapot/": b'<html><head><link rel="apple-touch-icon" href="/bestaat-niet.png"></head></html>',
+        "/favicon.ico": b"\x00\x00\x01\x00" + b"\x00" * 200,
+    }
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = pages.get(self.path)
+            self.send_response(200 if body else 404)
+            self.end_headers()
+            self.wfile.write(body or b"<html>niet gevonden</html>")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        assert S.site_logo(base + "/") == base + "/touch.png"
+        assert S.site_logo(base + "/kapot/") == base + "/favicon.ico"     # kapot icoon: favicon.ico
+        # radio-browser kent de zender wel, maar zonder logo: dan de website
+        calls = []
+
+        def fake_api(path, params):
+            calls.append(path)
+            return [{"favicon": "", "homepage": base + "/", "countrycode": "NL"}]
+        monkeypatch.setattr(S, "_api", fake_api)
+        assert S.real_lookup_favicon({"url": "http://x/stream", "name": "Zender"}) == base + "/touch.png"
+        monkeypatch.setattr(S, "_api", lambda path, params: [])
+        assert S.real_lookup_favicon({"url": "http://x/s", "name": "Z", "homepage": base + "/"}) == base + "/touch.png"
+        assert S.real_lookup_favicon({"url": "http://x/s", "name": "Z"}) == ""
+    finally:
+        srv.shutdown()
+
+
+def test_old_stations_without_logo_are_looked_up_again():
+    clean = S._clean
+    assert "favicon" not in clean({"name": "A", "url": "http://a", "favicon": ""})          # van vóór 3.7
+    assert clean({"name": "A", "url": "http://a", "favicon": "", "logo_v": 2})["favicon"] == ""
+    assert clean({"name": "A", "url": "http://a", "homepage": "https://a.nl"})["homepage"] == "https://a.nl"
+    conv = S._convert([{"name": "B", "url": "http://b", "favicon": "", "homepage": "https://b.nl"}])[0]
+    assert "favicon" not in conv and conv["homepage"] == "https://b.nl"
+
+
+FAKE_LIBRESPOT = r"""#!/usr/bin/env python3
+# nep-librespot voor de test: meldt een telefoon die een nummer laat spelen, en wacht dan
+import os, subprocess, sys, time
+args = sys.argv[1:]
+onevent = args[args.index("--onevent") + 1].split()
+assert args[args.index("--name") + 1] == "Radio OS"
+
+def event(**kw):
+    env = dict(os.environ, **{k.upper(): v for k, v in kw.items()})
+    subprocess.run(onevent, env=env, check=True)
+
+event(player_event="session_connected", user_name="iemand")
+event(player_event="session_client_changed", client_name="Telefoon van Sam")
+event(player_event="track_changed", name="Bohemian Rhapsody", artists="Queen\nFreddie", album="A Night at the Opera",
+      covers="https://i.scdn.co/image/groot\nhttps://i.scdn.co/image/klein")
+event(player_event="playing")
+event(player_event="volume_changed", volume="32767")
+time.sleep(60)
+"""
+
+
+def _fake_spotify(tmp_path):
+    from radio_os import spotify as SP
+    fake = tmp_path / "librespot"
+    fake.write_text(FAKE_LIBRESPOT)
+    fake.chmod(0o755)
+    event = os.path.join(LIB, "spotify-event")
+    return SP.Spotify(str(tmp_path / "events.jsonl"), str(tmp_path / "cache"), log_path=str(tmp_path / "sp.log"),
+                      binary=str(fake), event_cmd=f"python3 {event}")
+
+
+def _until(cond, step=None, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if step:
+            step()
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_spotify_events(tmp_path):
+    sp = _fake_spotify(tmp_path)
+    assert sp.available and not sp.active
+    sp.start()
+    try:
+        started = []
+        assert _until(lambda: sp.volume is not None, lambda: started.append(sp.poll()))
+        assert any(started) and sp.active and sp.playing
+        assert (sp.title, sp.artists, sp.client) == ("Bohemian Rhapsody", "Queen, Freddie", "Telefoon van Sam")
+        assert sp.cover == "https://i.scdn.co/image/groot" and sp.volume == 50
+        sp.handle({"player_event": "paused"})
+        assert sp.active and not sp.playing
+        sp.handle({"player_event": "session_disconnected"})
+        assert not sp.active
+    finally:
+        sp.stop()
+    assert not sp.running()
+
+
+def test_spotify_in_app(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(SYS, "set_stream_volume", lambda binary, pct: calls.append((binary, pct)) or True)
+    app = make_app()
+    app.play_station(app.lib.stations[0])
+    app.spotify = _fake_spotify(tmp_path)
+    app.spotify.start()
+    try:
+        assert _until(lambda: app.spotify.active and app.spotify.volume is not None, app.step)
+        # de radio maakt plaats; het scherm toont het nummer van Spotify
+        assert app.player.want_url is None
+        np = app.now_playing()
+        assert np["spotify"] and np["name"] == "Bohemian Rhapsody" and np["title"] == "Queen, Freddie"
+        assert "via Telefoon van Sam" in np["status"][0]
+        assert _until(lambda: ("librespot", 70) in calls, app.step)
+        app.change_volume(-10)
+        assert app.lib.state["spotify_volume"] == 60 and app.volume() == 60
+        assert _until(lambda: ("librespot", 60) in calls, app.step)
+        home = ui.HomeScreen(app)
+        app.push(home)
+        app.step()
+        app.pop()
+        row = [r for r in ui.SettingsScreen(app).rows() if r["label"] == "Spotify"][0]
+        assert row["sub"].startswith("Speelt: Bohemian Rhapsody")
+        # een zender kiezen stopt Spotify (librespot start opnieuw, klaar voor de volgende keer)
+        old = app.spotify.proc.pid
+        app.play_station(app.lib.stations[1])
+        assert not app.spotify.active and app.player.want_url and app.spotify.proc.pid != old
+        # uitzetten via de instellingen
+        app.toggle_spotify()
+        assert not app.spotify.running() and app.lib.state["spotify"] is False
+        app.toggle_spotify()
+        assert app.spotify.running()
+    finally:
+        app.spotify.stop()
+        app.lib.state["spotify"] = True
+        app.lib.save_state()

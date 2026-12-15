@@ -30,7 +30,7 @@ jobs:
           pip install pygame pyflakes pytest
       - name: Lint
         run: |
-          python -m pyflakes app tests tools/*.py live/includes.chroot/usr/lib/radio-os/radio-storage
+          python -m pyflakes app tests tools/*.py live/includes.chroot/usr/lib/radio-os/radio-storage live/includes.chroot/usr/lib/radio-os/spotify-event
           shellcheck build.sh tools/*.sh live/includes.chroot/usr/lib/radio-os/{session,install-to-disk} \
             live/hooks/normal/*.hook.chroot live/includes.chroot/usr/lib/radio-os/update-system
           shellcheck -s sh live/includes.chroot/usr/lib/radio-os/radio-os-flash \
@@ -67,6 +67,12 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: build/librespot
+          key: librespot-0.8.0-trixie-pulse-mdns-rustls
+      - name: Spotify Connect (librespot) bouwen
+        run: tools/build-librespot.sh
       - name: Bouwen (in Debian-container)
         shell: bash
         run: |
@@ -145,6 +151,12 @@ jobs:
             exit 1
           fi
           grep -E "aanraking|invoer:" logs.txt | head -n 8
+      - name: Spotify Connect gestart?
+        run: |
+          if ! grep -q "Spotify Connect gestart" logs.txt || grep -q "librespot gestopt" logs.txt; then
+            echo "::error title=Spotify (${{ matrix.name }})::librespot start niet of stopt meteen (zie Logboeken)."
+            exit 1
+          fi
       - name: Opslagpartitie aangemaakt?
         run: grep -q 'type=83' boot.txt
       - name: Bijgewerkt en instellingen bewaard?

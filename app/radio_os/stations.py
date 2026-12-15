@@ -1,5 +1,6 @@
 """Zenderlijst (favorieten), instellingen en zoeken via radio-browser.info."""
 
+import html.parser
 import json
 import logging
 import os
@@ -20,8 +21,9 @@ DEFAULT_STATE = {
     "autoplay": True,
     "scroll_invert": False,
     # Let op: alleen sleutels die hier staan worden na een herstart weer ingelezen.
-    "alarm": None,          # wekker van vóór 3.2 (wordt de eerste uit 'alarms')
-    "alarms": None,         # wekkers (zie alarm.py)
+    "theme": "oranje",      # kleuren: oranje, blauw, groen of licht
+    "spotify": True,        # Spotify Connect aan (de radio verschijnt in de Spotify-app)
+    "spotify_volume": 70,
     "night": 0,             # nachtmodus: 0 = uit, anders het beginuur (tot 7:00)
     "weather": None,        # plaats voor het weer: {'name', 'detail', 'lat', 'lon'}
     "output": None,         # gekozen Sonos-groep: {'sonos', 'name'}
@@ -32,6 +34,7 @@ DEFAULT_STATE = {
 
 
 HISTORY_MAX = 100
+LOGO_VERSION = 2   # 2: ook logo's van de website van de zender
 
 
 def load_history():
@@ -87,6 +90,14 @@ def _clean(st):
     fav = st.get("favicon")
     if isinstance(fav, str):
         out["favicon"] = fav.strip()
+        # 'geen logo' van vóór 3.7: nog één keer zoeken, nu ook op de website van de zender
+        if not out["favicon"] and st.get("logo_v", 1) < LOGO_VERSION:
+            del out["favicon"]
+    home = st.get("homepage")
+    if isinstance(home, str) and home.strip().startswith(("http://", "https://")):
+        out["homepage"] = home.strip()
+    if isinstance(st.get("logo_v"), int):
+        out["logo_v"] = st["logo_v"]
     return out
 
 
@@ -147,8 +158,9 @@ class Library:
         """Logo-adres van een bewaarde zender vastleggen (ook '' = geen logo)."""
         changed = False
         for s in self.stations:
-            if s["url"] == url and s.get("favicon") != favicon:
+            if s["url"] == url and (s.get("favicon") != favicon or s.get("logo_v") != LOGO_VERSION):
                 s["favicon"] = favicon
+                s["logo_v"] = LOGO_VERSION
                 changed = True
         if changed:
             self.save_stations()
@@ -196,8 +208,14 @@ def _convert(items):
         bits = [it.get("countrycode") or "", (it.get("codec") or "").lower()]
         if it.get("bitrate"):
             bits.append(f"{it['bitrate']} kbps")
-        out.append({"name": name, "url": url, "info": " · ".join(b for b in bits if b),
-                    "favicon": (it.get("favicon") or "").strip()})
+        st = {"name": name, "url": url, "info": " · ".join(b for b in bits if b)}
+        fav = (it.get("favicon") or "").strip()
+        if fav:
+            st["favicon"] = fav   # zonder logo: later opzoeken, ook op de website
+        home = (it.get("homepage") or "").strip()
+        if home.startswith(("http://", "https://")):
+            st["homepage"] = home
+        out.append(st)
     return out
 
 
@@ -213,7 +231,9 @@ def popular(countrycode="NL", limit=40):
 
 
 def lookup_favicon(station):
-    """Zoek het logo van een zender op radio-browser (eerst op stream-adres, dan op naam)."""
+    """Zoek het logo van een zender: eerst op radio-browser (stream-adres, dan naam), en als
+    die geen logo heeft op de website van de zender zelf."""
+    homepages = [station["homepage"]] if station.get("homepage") else []
     try:
         items = _api("/json/stations/byurl", {"url": station["url"]})
     except RuntimeError:
@@ -221,11 +241,91 @@ def lookup_favicon(station):
     for it in items:
         if (it.get("favicon") or "").strip():
             return it["favicon"].strip()
+        homepages.append((it.get("homepage") or "").strip())
     name = station.get("name", "").strip()
-    if not name:
-        return ""
-    items = _api("/json/stations/search", {"name": name, "nameExact": "true", "limit": 20,
-                                           "hidebroken": "true", "order": "clickcount", "reverse": "true"})
-    items = [it for it in items if (it.get("favicon") or "").strip()]
-    items.sort(key=lambda it: it.get("countrycode") not in ("NL", "BE"))
-    return items[0]["favicon"].strip() if items else ""
+    if name:
+        try:
+            items = _api("/json/stations/search", {"name": name, "nameExact": "true", "limit": 20,
+                                                   "hidebroken": "true", "order": "clickcount", "reverse": "true"})
+        except RuntimeError:
+            items = []
+        items.sort(key=lambda it: it.get("countrycode") not in ("NL", "BE"))
+        with_logo = [it for it in items if (it.get("favicon") or "").strip()]
+        if with_logo:
+            return with_logo[0]["favicon"].strip()
+        homepages += [(it.get("homepage") or "").strip() for it in items]
+    seen = set()
+    for home in homepages:
+        if not home.startswith(("http://", "https://")) or home in seen:
+            continue
+        seen.add(home)
+        if len(seen) > 2:
+            break
+        try:
+            logo = site_logo(home)
+        except Exception as exc:  # website niet bereikbaar e.d.
+            log.info("logo op %s niet gevonden: %s", home, exc)
+            continue
+        if logo:
+            return logo
+    return ""
+
+
+# ------------------------------------------------------------ logo van de website
+MAX_PAGE = 512 * 1024
+IMAGE_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"\x00\x00\x01\x00", b"RIFF", b"<svg", b"<?xml")
+
+
+class _IconParser(html.parser.HTMLParser):
+    """Verzamelt logo-kandidaten uit <link rel=...icon...> en <meta property=og:image>."""
+
+    def __init__(self):
+        super().__init__()
+        self.found = []          # (score, href)
+
+    def handle_starttag(self, tag, attrs):
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "link" and a.get("href"):
+            rel = a.get("rel", "").lower().split()
+            size = 0
+            for part in a.get("sizes", "").lower().split():
+                w = part.split("x")[0]
+                if w.isdigit():
+                    size = max(size, int(w))
+            if "apple-touch-icon" in rel or "apple-touch-icon-precomposed" in rel:
+                self.found.append((300 + min(size or 180, 512), a["href"]))
+            elif "icon" in rel:
+                self.found.append(((200 if size >= 64 else 50) + min(size, 512), a["href"]))
+        elif tag == "meta" and a.get("content"):
+            if a.get("property", a.get("name", "")).lower() in ("og:image", "twitter:image"):
+                self.found.append((100, a["content"]))
+
+
+def _fetch(url, limit):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (RadioOS)"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return resp.geturl(), resp.read(limit + 1)
+
+
+def site_logo(homepage):
+    """Logo-adres van de website van een zender (groot icoon > og:image > favicon.ico), of ''."""
+    final, page = _fetch(homepage, MAX_PAGE)
+    parser = _IconParser()
+    try:
+        parser.feed(page[:MAX_PAGE].decode("utf-8", "replace"))
+    except Exception:
+        pass
+    found = sorted(parser.found, key=lambda f: -f[0])
+    candidates = [urllib.parse.urljoin(final, href.strip()) for _, href in found]
+    candidates.append(urllib.parse.urljoin(final, "/favicon.ico"))
+    for url in candidates[:5]:
+        if not url.startswith(("http://", "https://")):
+            continue
+        try:
+            _, data = _fetch(url, 512 * 1024)
+        except Exception:
+            continue
+        head = data[:64].lstrip()
+        if any(head.startswith(m) for m in IMAGE_MAGIC) and len(data) > 100:
+            return url
+    return ""

@@ -213,6 +213,18 @@ def _pactl_json(*args):
     return data if isinstance(data, list) else []
 
 
+def set_stream_volume(binary, pct):
+    """Volume van het geluid van één programma (bijv. librespot) in PipeWire/PulseAudio zetten."""
+    pct = max(0, min(100, int(pct)))
+    done = False
+    for si in _pactl_json("list", "sink-inputs"):
+        props = si.get("properties") or {}
+        if binary in (props.get("application.process.binary"), props.get("application.name")):
+            _run(["pactl", "set-sink-input-volume", str(si.get("index")), f"{pct}%"], timeout=8)
+            done = True
+    return done
+
+
 def _port_label(port, fallback):
     text = f"{port.get('name', '')} {port.get('type', '')} {port.get('description', '')}".lower()
     for key, label in (("headphone", "Koptelefoon"), ("headset", "Headset"), ("speaker", "Luidsprekers"),

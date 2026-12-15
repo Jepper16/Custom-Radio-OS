@@ -71,7 +71,7 @@ class LogoCache:
     def get(self, st, size):
         fav = self.favicon_for(st)
         if fav is None:
-            self._request(("lookup", st["url"], st.get("name", "")))
+            self._request(("lookup", st["url"], st.get("name", ""), st.get("homepage", "")))
             return None
         if not fav:
             return None
@@ -136,8 +136,8 @@ class LogoCache:
             job = self.jobs.get()
             try:
                 if job[0] == "lookup":
-                    _, url, name = job
-                    fav = S.lookup_favicon({"url": url, "name": name})
+                    _, url, name, home = job
+                    fav = S.lookup_favicon({"url": url, "name": name, "homepage": home})
                     self.results.put(("favicon", url, fav))
                 else:
                     fav = job[1]

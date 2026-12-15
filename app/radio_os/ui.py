@@ -10,8 +10,8 @@ import time
 
 import pygame
 
-from . import alarm as A
 from . import touch as TOUCH
+from . import spotify as SP
 from . import logos as L
 from . import news as NEWS
 from . import player as P
@@ -34,6 +34,27 @@ ACCENT = (255, 138, 61)
 ACCENT_DIM = (120, 70, 38)
 GOOD = (94, 200, 120)
 BAD = (235, 87, 87)
+CLOUD, CLOUD_DARK = (205, 212, 222), (150, 158, 170)
+
+_DARK = {"BG": BG, "PANEL": PANEL, "PANEL_HI": PANEL_HI, "LINE": LINE, "TEXT": TEXT, "MUTED": MUTED,
+         "GOOD": GOOD, "BAD": BAD, "CLOUD": CLOUD, "CLOUD_DARK": CLOUD_DARK}
+THEMES = {
+    "oranje": ("Oranje", dict(_DARK, ACCENT=(255, 138, 61), ACCENT_DIM=(120, 70, 38))),
+    "blauw": ("Blauw", dict(_DARK, ACCENT=(77, 163, 255), ACCENT_DIM=(36, 74, 120))),
+    "groen": ("Groen", dict(_DARK, ACCENT=(80, 205, 125), ACCENT_DIM=(36, 96, 58))),
+    "licht": ("Licht (voor overdag)", {
+        "BG": (234, 237, 242), "PANEL": (255, 255, 255), "PANEL_HI": (220, 225, 233), "LINE": (196, 202, 212),
+        "TEXT": (22, 26, 33), "MUTED": (92, 100, 113), "ACCENT": (226, 104, 18), "ACCENT_DIM": (248, 210, 182),
+        "GOOD": (28, 145, 70), "BAD": (200, 45, 45), "CLOUD": (168, 178, 192), "CLOUD_DARK": (120, 128, 142)}),
+}
+THEME_ORDER = ["oranje", "blauw", "groen", "licht"]
+
+
+def apply_theme(name):
+    """Zet de kleuren van het gekozen thema (de tekenfuncties lezen deze namen bij elk beeld)."""
+    name = name if name in THEMES else "oranje"
+    globals().update(THEMES[name][1])
+    return name
 
 SLEEP_STEPS = [0, 15, 30, 60, 90]
 IDLE_STEPS = [0, 2, 5, 15]   # minuten tot het klokscherm verschijnt (0 = nooit)
@@ -504,7 +525,7 @@ class MainScreen(Screen):
 
     def draw_station(self, surf, rect, st, i):
         app = self.app
-        playing = app.current_url == st["url"]
+        playing = app.current_url == st["url"] and not app.spotify.active
         inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
         pygame.draw.rect(surf, PANEL_HI if playing else PANEL, inner, border_radius=int(app.u * 1.2))
         if playing:
@@ -571,12 +592,6 @@ class MainScreen(Screen):
         if app.battery:
             left = draw_battery(surf, app, app.battery, clock.x - u * 2, app.bar_h // 2)
         show_out = self.show_output()
-        alarm = app.alarm_label()
-        if alarm:
-            aw = app.fonts.get(app.fs_small).size(alarm)[0]
-            # in een smal (staand) scherm gaat de luidsprekerknop voor
-            if not show_out or (left - u * 3 - aw) - self.weather_rect.right > u * 30:
-                left = blit_text(surf, app.fonts, alarm, app.fs_small, MUTED, (left - u * 3, cy), "midright").x
         if show_out:
             free = pygame.Rect(self.weather_rect.right + u, u, left - self.weather_rect.right - u * 3, app.bar_h - u * 2)
             label = app.output_name()
@@ -600,32 +615,25 @@ class MainScreen(Screen):
         pygame.draw.rect(surf, PANEL, r, border_radius=int(u * 2))
         tx, tw = r.x + u * 3, r.w - u * 6
         y = r.y + u * 2.5
-        if app.current_station:
+        np = app.now_playing()
+        if np["station"]:
             size = int(min(r.h * 0.3, r.w * 0.22))
-            draw_logo(surf, app, app.current_station, pygame.Rect(tx, y, size, size))
+            draw_logo(surf, app, np["station"], pygame.Rect(tx, y, size, size))
             tx, tw = tx + size + u * 2.5, tw - size - u * 2.5
-        name = app.current_name or "Kies een zender"
+        name = np["name"] or "Kies een zender"
         title_size = app.fs_huge if app.fonts.get(app.fs_huge, True).size(name)[0] <= tw else app.fs_large
         rr = blit_text(surf, app.fonts, name, title_size, TEXT, (tx, y), bold=True, max_w=tw)
         y = rr.bottom + u
-        state = app.player.state
-        if state == P.PLAYING:
-            status, scol = "Speelt", GOOD
-        elif state in (P.CONNECTING, P.BUFFERING):
-            status, scol = "Verbinden…" if state == P.CONNECTING else "Bufferen…", ACCENT
-        elif state == P.ERROR:
-            status, scol = app.player.error or "Fout", BAD
-        else:
-            status, scol = ("Gestopt" if app.current_name else "Tik op een zender om te luisteren"), MUTED
+        status, scol = np["status"]
         rr = blit_text(surf, app.fonts, status, app.fs_small, scol, (tx, y), max_w=tw)
         y = rr.bottom + u
-        if app.player.title:
+        if np["title"]:
             font = app.fonts.get(app.fs_normal)
-            for line in wrap(font, app.player.title, tw, 2):
+            for line in wrap(font, np["title"], tw, 2):
                 rr = blit_text(surf, app.fonts, line, app.fs_normal, TEXT, (tx, y))
                 y = rr.bottom
         # knoppen
-        playing = app.player.want_url is not None
+        playing = np["playing"]
         self.btn_play.icon = "stop" if playing else "play"
         for b in (self.btn_prev, self.btn_play, self.btn_next, self.btn_vdown, self.btn_vup):
             b.draw(surf, app, app.pressed(b.rect))
@@ -633,10 +641,11 @@ class MainScreen(Screen):
         vr = self.vol_rect
         pygame.draw.rect(surf, LINE, vr, border_radius=u)
         fill = vr.copy()
-        fill.w = int(vr.w * app.player.volume / 100)
+        vol = app.volume()
+        fill.w = int(vr.w * vol / 100)
         pygame.draw.rect(surf, ACCENT, fill, border_radius=u)
         pygame.draw.circle(surf, TEXT, (fill.right, vr.centery), int(u * 1.6))
-        blit_text(surf, app.fonts, f"Volume {app.player.volume}%", app.fs_small, MUTED,
+        blit_text(surf, app.fonts, f"Volume {vol}%", app.fs_small, MUTED,
                   (vr.centerx, vr.y - u * 0.8), "midbottom")
 
         # zenderlijst
@@ -729,8 +738,6 @@ class HomeScreen(Screen):
         date = f"{W.DAYS_LONG[today.weekday()]} {today.day} {W.MONTHS_LONG[today.month - 1]}"
         r = blit_text(surf, app.fonts, date, app.fs_large, MUTED, (c.x + u * 0.5, r.bottom))
         info = []
-        if app.alarm_label():
-            info.append(app.alarm_label())
         if app.battery:
             info.append(f"Accu {app.battery['percent']}%")
         if app.net[0] not in ("wifi", "ethernet"):
@@ -871,16 +878,20 @@ class HomeScreen(Screen):
         m = self.mini
         pygame.draw.rect(surf, PANEL, m, border_radius=int(u * 2))
         lr = pygame.Rect(m.x + u, m.y + u, m.h - u * 2, m.h - u * 2)
-        if app.current_station:
-            draw_logo(surf, app, app.current_station, lr)
-        x = (lr.right if app.current_station else m.x) + u * 2
+        np = app.now_playing()
+        if np["station"]:
+            draw_logo(surf, app, np["station"], lr)
+        x = (lr.right if np["station"] else m.x) + u * 2
         maxw = self.btn_play.rect.x - x - u * 2
-        name = app.current_name or "Geen zender gekozen"
+        name = np["name"] or "Geen zender gekozen"
         blit_text(surf, app.fonts, name, app.fs_normal, TEXT, (x, m.centery + 1), "bottomleft", bold=True, max_w=maxw)
-        sub = app.player.title or (f"Op {app.output_name()}" if app.player is not app.local_player else
-                                   ("Speelt" if app.player.state == P.PLAYING else "Tik op Radio voor alle zenders"))
+        if np["spotify"]:
+            sub = np["title"] or "Spotify"
+        else:
+            sub = app.player.title or (f"Op {app.output_name()}" if app.player is not app.local_player else
+                                       ("Speelt" if app.player.state == P.PLAYING else "Tik op Radio voor alle zenders"))
         blit_text(surf, app.fonts, sub, app.fs_small, MUTED, (x, m.centery + 2), "topleft", max_w=maxw)
-        self.btn_play.icon = "stop" if app.player.want_url else "play"
+        self.btn_play.icon = "stop" if np["playing"] else "play"
         for b in self.buttons:
             b.draw(surf, app, app.pressed(b.rect))
 
@@ -903,13 +914,11 @@ class ClockScreen(Screen):
         if app.weather:
             line += f"  ·  {W.temp_text(app.weather['temp'])} {W.describe(app.weather['code'], app.weather['is_day'])[0].lower()}"
         r = blit_text(surf, app.fonts, line, app.fs_large, dim, (app.w // 2, r.bottom + u * 2), "midtop")
-        if app.player.want_url and app.current_name:
-            now = app.current_name + (f" – {app.player.title}" if app.player.title else "")
+        np = app.now_playing()
+        if np["playing"] and np["name"]:
+            now = np["name"] + (f" – {np['title']}" if np["title"] else "")
             blit_text(surf, app.fonts, now, app.fs_normal, dim, (app.w // 2, r.bottom + u * 3), "midtop",
                       max_w=app.w - u * 8)
-        if app.alarm_label():
-            blit_text(surf, app.fonts, app.alarm_label(), app.fs_small, dim,
-                      (app.w // 2, app.h - u * 4), "midbottom")
 
     def tap(self, pos):
         self.app.pop()
@@ -1179,8 +1188,8 @@ class SettingsScreen(MenuScreen):
             {"label": "Klokscherm bij niets doen", "sub": idle_text(app.lib.state.get("idle_clock", 5)),
              "action": self.next_idle},
             {"label": "Nachtmodus", "sub": night_text(app.lib.state.get("night", 0)), "action": self.next_night},
-            {"label": "Wekkers", "sub": A.overview(app.lib.state, datetime.datetime.now()),
-             "action": lambda: app.push(AlarmListScreen(app))},
+            {"label": "Thema", "sub": THEMES[app.theme][0], "action": self.next_theme},
+            {"label": "Spotify", "sub": app.spotify_text(), "action": app.toggle_spotify},
             {"label": "Eerder gespeeld", "sub": f"De laatste {len(app.history)} nummers" if app.history
              else "Nummers die je hebt gehoord", "action": lambda: app.push(HistoryScreen(app))},
             {"label": "Zenders beheren", "sub": f"{len(app.lib.stations)} zenders · volgorde en verwijderen",
@@ -1230,6 +1239,11 @@ class SettingsScreen(MenuScreen):
             return f"{touch[0]['name']} · werkt"
         return f"Gevonden: {touch[0]['name']}"
 
+    def next_theme(self):
+        app = self.app
+        cur = app.theme
+        app.set_theme(THEME_ORDER[(THEME_ORDER.index(cur) + 1) % len(THEME_ORDER)] if cur in THEME_ORDER else "oranje")
+
     def next_night(self):
         st = self.app.lib.state
         cur = st.get("night", 0)
@@ -1252,174 +1266,6 @@ class SettingsScreen(MenuScreen):
         st = self.app.lib.state
         st["autoplay"] = not st.get("autoplay", True)
         self.app.lib.save_state()
-
-
-class AlarmListScreen(MenuScreen):
-    """Alle wekkers, met 'volgende overslaan' (vrije dag) en 'wekker toevoegen'."""
-    title = "Wekkers"
-
-    def rows(self):
-        app = self.app
-        now = datetime.datetime.now()
-        items = A.alarms(app.lib.state)
-        rows = []
-        t, idx = A.next_alarm(app.lib.state, now)
-        skipped = [(i, a) for i, a in enumerate(items) if A.skipped(a, now)]
-        if skipped:
-            i, a = skipped[0]
-            rows.append({"label": "Toch wekken", "style": "accent",
-                         "sub": f"{A.time_text(a)} {A.day_text(A.skipped(a, now), now)} wordt overgeslagen"
-                                " · tik om dat terug te draaien", "action": self.unskip_all})
-        elif t:
-            rows.append({"label": "Volgende wekker overslaan",
-                         "sub": f"Vrij? Dan gaat {A.day_text(t.date(), now)} {t:%H:%M} niet af",
-                         "action": lambda: self.skip(idx)})
-        for i, a in enumerate(items):
-            nxt = A.next_time(a, now)
-            if not a["on"]:
-                sub = "Uit"
-            elif A.skipped(a, now):
-                sub = f"{A.DAYS[a['days']][0]} · {A.day_text(A.skipped(a, now), now)} overgeslagen"
-            else:
-                sub = f"{A.DAYS[a['days']][0]} · " + (A.until_text(nxt, now) if nxt else "")
-            rows.append({"label": f"Wekker {A.time_text(a)}", "sub": sub, "style": "accent" if a["on"] else None,
-                         "action": lambda i=i: app.push(AlarmScreen(app, i))})
-        if len(items) < A.MAX_ALARMS:
-            rows.append({"label": "Wekker toevoegen", "sub": "Bijvoorbeeld een latere tijd voor het weekend",
-                         "action": self.add})
-        return rows
-
-    def skip(self, i):
-        app = self.app
-        items = A.alarms(app.lib.state)
-        if i is None or i >= len(items):
-            return
-        A.skip_next(items[i], datetime.datetime.now())
-        A.save(app.lib.state, items)
-        app.lib.save_state()
-        app.alarm_changed()
-
-    def unskip_all(self):
-        app = self.app
-        items = A.alarms(app.lib.state)
-        for a in items:
-            a["skip"] = None
-        A.save(app.lib.state, items)
-        app.lib.save_state()
-        app.alarm_changed()
-
-    def add(self):
-        app = self.app
-        items = A.alarms(app.lib.state)
-        new = A.normalize({"on": True})
-        if items:
-            last = items[-1]
-            new.update(hour=(last["hour"] + 2) % 24, minute=last["minute"], url=last["url"],
-                       name=last["name"], volume=last["volume"])
-            if last["days"] == "weekdays":
-                new["days"] = "weekend"
-        items.append(new)
-        A.save(app.lib.state, items)
-        app.lib.save_state()
-        app.alarm_changed()
-        app.push(AlarmScreen(app, len(items) - 1))
-
-
-class AlarmScreen(MenuScreen):
-    title = "Wekker"
-
-    def __init__(self, app, index=0):
-        self.index = index
-        super().__init__(app)
-
-    def cfg(self):
-        items = A.alarms(self.app.lib.state)
-        return items[self.index] if self.index < len(items) else A.normalize(None)
-
-    def change(self, **kw):
-        items = A.alarms(self.app.lib.state)
-        while len(items) <= self.index:
-            items.append(A.normalize(None))
-        items[self.index].update(kw)
-        if set(kw) & {"hour", "minute", "days", "on"}:
-            items[self.index]["skip"] = None  # andere tijd of dag: eenmalig overslaan vervalt
-        A.save(self.app.lib.state, items)
-        self.app.lib.save_state()
-        self.app.alarm_changed()
-
-    def shift(self, minutes):
-        cfg = self.cfg()
-        total = (cfg["hour"] * 60 + cfg["minute"] + minutes) % (24 * 60)
-        self.change(hour=total // 60, minute=total % 60)
-
-    def next_days(self):
-        cfg = self.cfg()
-        self.change(days=A.DAY_ORDER[(A.DAY_ORDER.index(cfg["days"]) + 1) % len(A.DAY_ORDER)])
-
-    def station(self, cfg):
-        if cfg["url"]:
-            return {"url": cfg["url"], "name": cfg["name"] or "Radio"}
-        return self.app.alarm_default_station()
-
-    def toggle_skip(self):
-        now = datetime.datetime.now()
-        cfg = self.cfg()
-        if A.skipped(cfg, now):
-            self.change(skip=None)
-        else:
-            self.change(skip=A.skip_next(dict(cfg), now)["skip"])
-
-    def delete(self):
-        app = self.app
-        items = A.alarms(app.lib.state)
-        if self.index < len(items):
-            del items[self.index]
-        A.save(app.lib.state, items)
-        app.lib.save_state()
-        app.alarm_changed()
-        app.pop()
-
-    def rows(self):
-        app = self.app
-        cfg = self.cfg()
-        st = self.station(cfg)
-        on = cfg["on"]
-        now = datetime.datetime.now()
-        nxt = A.next_time(cfg, now)
-        status = f"Gaat {A.until_text(nxt, now)}" if nxt else "Tik om de wekker aan te zetten"
-        rows = [
-            {"label": "Wekker aan" if on else "Wekker uit", "sub": status, "style": "accent" if on else None,
-             "action": lambda: self.change(on=not on)},
-            {"label": f"Tijd: {A.time_text(cfg)}", "sub": "Uur", "step": (lambda: self.shift(-60),
-                                                                       lambda: self.shift(60))},
-            {"label": f"Tijd: {A.time_text(cfg)}", "sub": "Minuten (per 5)",
-             "step": (lambda: self.shift(-5), lambda: self.shift(5))},
-            {"label": "Dagen", "sub": A.DAYS[cfg["days"]][0], "action": self.next_days},
-            {"label": "Zender", "sub": st["name"] if st else "Geen zenders",
-             "action": lambda: app.push(StationPickScreen(app, lambda s: self.change(url=s["url"], name=s["name"])))},
-            {"label": "Volume", "sub": f"{cfg['volume']}% · loopt in een minuut rustig op",
-             "step": (lambda: self.change(volume=max(10, cfg["volume"] - 10)),
-                      lambda: self.change(volume=min(100, cfg["volume"] + 10)))},
-        ]
-        if on:
-            skip = A.skipped(cfg, now)
-            plain = A.next_time(cfg, now, skipping=False)
-            if skip:
-                rows.append({"label": "Eenmalig overgeslagen", "style": "accent",
-                             "sub": f"{A.day_text(skip, now).capitalize()} gaat hij niet af · tik om toch te wekken",
-                             "action": self.toggle_skip})
-            elif plain:
-                rows.append({"label": "Eenmalig overslaan",
-                             "sub": f"Vrij? Dan gaat hij {A.day_text(plain.date(), now)} niet af",
-                             "action": self.toggle_skip})
-        rows += [
-            {"label": "Nu testen", "sub": "Laat de wekker meteen afgaan",
-             "action": lambda: app.fire_alarm(self.index)},
-            {"label": "Wekker verwijderen", "style": "danger", "action": lambda: app.confirm(
-                "Wekker verwijderen?", f"De wekker van {A.time_text(cfg)} wordt verwijderd.", "Verwijderen",
-                self.delete)},
-        ]
-        return rows
 
 
 class WeatherScreen(MenuScreen):
@@ -1487,21 +1333,6 @@ class PlacePickScreen(MenuScreen):
     def tap_row(self, i, row, pos, rect):
         self.app.pop()
         self.app.set_weather_place(row["place"])
-
-
-class StationPickScreen(MenuScreen):
-    title = "Kies een zender"
-
-    def __init__(self, app, on_pick):
-        super().__init__(app)
-        self.on_pick = on_pick
-
-    def rows(self):
-        return [{"label": st["name"], "sub": st.get("info", ""), "station": st} for st in self.app.lib.stations]
-
-    def tap_row(self, i, row, pos, rect):
-        self.app.pop()
-        self.on_pick(row["station"])
 
 
 class InputScreen(MenuScreen):
@@ -2216,7 +2047,7 @@ def draw_weather_icon(surf, kind, rect):
     """Eenvoudige weericonen: sun, moon, partly, partly-night, cloud, fog, rain, snow, storm."""
     u = max(1.0, rect.h / 10.0)
     cx, cy = rect.center
-    sun_col, cloud_col, dark_cloud = (255, 196, 61), (205, 212, 222), (150, 158, 170)
+    sun_col, cloud_col, dark_cloud = (255, 196, 61), CLOUD, CLOUD_DARK
 
     def sun(x, y, r):
         for k in range(8):
@@ -2325,6 +2156,7 @@ class App:
         pygame.init()
         pygame.display.set_caption("Radio")
         self.lib = S.Library()
+        self.theme = apply_theme(self.lib.state.get("theme", "oranje"))
         flags = 0
         if windowed:
             self.display = pygame.display.set_mode(size or (1024, 600), pygame.RESIZABLE)
@@ -2336,6 +2168,11 @@ class App:
         self.player = P.Player(os.path.join(runtime, "radio-os-mpv.sock"),
                                volume=self.lib.state.get("volume", 60))
         self.local_player = self.player
+        self.spotify = SP.Spotify(os.path.join(runtime, "radio-os-spotify.jsonl"),
+                                  os.path.join(self._log_dir(), "spotify"),
+                                  log_path=os.path.join(self._log_dir(), "spotify.log"))
+        if self.lib.state.get("spotify", True) and not os.environ.get("RADIO_NO_SPOTIFY"):
+            self.spotify.start()
         self.sonos_groups = []
         self._next_sonos = 0
         self.current_url = None
@@ -2372,12 +2209,6 @@ class App:
         self.last_input = time.monotonic()
         self.history = S.load_history()
         self._last_title = None
-        self.alarm_next = None
-        self.alarm_index = None
-        self.alarm_fired = None
-        self.alarm_fade = None
-        self.snooze_at = None
-        self.alarm_changed()
         self.running = True
         self._bg_results = queue.Queue()
         self._state_dirty_at = None
@@ -2477,6 +2308,11 @@ class App:
             self.display.blit(pygame.transform.rotate(self.canvas, -self.rotation), (0, 0))
         pygame.display.flip()
 
+    def set_theme(self, name):
+        self.theme = apply_theme(name)
+        self.lib.state["theme"] = self.theme
+        self.lib.save_state()
+
     def rotate(self):
         self.lib.state["rotation"] = (self.lib.state.get("rotation", 0) + 90) % 360
         self.lib.save_state()
@@ -2530,7 +2366,75 @@ class App:
         self.run_bg(fetch, done)
 
     # ---------------------------------------------------------- radio
+    # ---------------------------------------------------------- spotify
+    def spotify_text(self):
+        sp = self.spotify
+        if not sp.available:
+            return "Niet beschikbaar op dit apparaat"
+        if not self.lib.state.get("spotify", True):
+            return "Uit"
+        if sp.active:
+            return f"Speelt: {sp.title}" + (f" · via {sp.client}" if sp.client else "")
+        return f"Aan · kies '{sp.name}' in de Spotify-app (Spotify Premium nodig)"
+
+    def toggle_spotify(self):
+        if not self.spotify.available:
+            return
+        on = not self.lib.state.get("spotify", True)
+        self.lib.state["spotify"] = on
+        self.lib.save_state()
+        if on:
+            self.spotify.start()
+        else:
+            self.spotify.stop()
+
+    def spotify_tick(self):
+        if self.spotify.poll():
+            # Spotify begint te spelen: de radio maakt plaats
+            if self.player.want_url:
+                self.player.stop()
+            self.end_sleep_fade()
+            vol = self.lib.state.get("spotify_volume", 70)
+            if self.night:
+                vol = min(vol, NIGHT_MAX_VOLUME)
+
+            def apply():
+                for _ in range(10):  # het geluid van librespot verschijnt pas als het speelt
+                    if SYS.set_stream_volume("librespot", vol):
+                        return
+                    time.sleep(0.5)
+            self.run_bg(apply)
+            self.toast("Spotify speelt" + (f" via {self.spotify.client}" if self.spotify.client else ""))
+
+    def now_playing(self):
+        """Wat er nu klinkt, voor de schermen: de radio of Spotify."""
+        sp = self.spotify
+        if sp.active:
+            cover = {"name": sp.title, "url": "spotify:" + (sp.cover or sp.title), "favicon": sp.cover}
+            return {"spotify": True, "station": cover, "name": sp.title, "title": sp.artists,
+                    "playing": sp.playing,
+                    "status": (("Spotify · speelt" if sp.playing else "Spotify · gepauzeerd")
+                               + (f" · via {sp.client}" if sp.client else ""), GOOD if sp.playing else MUTED)}
+        state = self.player.state
+        if state == P.PLAYING:
+            status = ("Speelt", GOOD)
+        elif state in (P.CONNECTING, P.BUFFERING):
+            status = ("Verbinden…" if state == P.CONNECTING else "Bufferen…", ACCENT)
+        elif state == P.ERROR:
+            status = (self.player.error or "Fout", BAD)
+        else:
+            status = ("Gestopt" if self.current_name else "Tik op een zender om te luisteren", MUTED)
+        return {"spotify": False, "station": self.current_station, "name": self.current_name,
+                "title": self.player.title, "playing": self.player.want_url is not None, "status": status}
+
+    def volume(self):
+        if self.spotify.active:
+            return self.lib.state.get("spotify_volume", 70)
+        return self.player.volume
+
     def play_station(self, st, save=True):
+        if self.spotify.active:
+            self.spotify.stop_playback()
         self.current_url, self.current_name = st["url"], st["name"]
         self.current_station = st
         self.player.play(st["url"], st["name"])
@@ -2544,6 +2448,9 @@ class App:
                 main.list.ensure_visible(i)
 
     def toggle_play(self):
+        if self.spotify.active:
+            self.spotify.stop_playback()
+            return
         if self.player.want_url:
             self.player.stop()
         elif self.current_url:
@@ -2560,11 +2467,16 @@ class App:
         self.play_station(sts[i])
 
     def set_volume(self, v):
-        self.alarm_fade = None  # zelf aan het volume gedraaid: wekker niet verder laten oplopen
         if self.night and v > NIGHT_MAX_VOLUME:
             v = NIGHT_MAX_VOLUME
             if self.player.volume >= NIGHT_MAX_VOLUME:
                 self.toast(f"Nachtmodus: volume maximaal {NIGHT_MAX_VOLUME}%")
+        if self.spotify.active:
+            v = max(0, min(100, int(v)))
+            self.lib.state["spotify_volume"] = v
+            self._state_dirty_at = time.monotonic() + 2
+            self.run_bg(lambda: SYS.set_stream_volume("librespot", v))
+            return
         if self.sleep_fade_from is not None:
             self.sleep_fade_from = v  # na de slaaptimer komt dit volume terug
         self.player.set_volume(v)
@@ -2573,7 +2485,7 @@ class App:
             self._state_dirty_at = time.monotonic() + 2
 
     def change_volume(self, d):
-        self.set_volume(self.player.volume + d)
+        self.set_volume(self.volume() + d)
 
     def end_sleep_fade(self):
         """Slaaptimer klaar of uitgezet: het volume van vóór het zachter worden terugzetten."""
@@ -2588,6 +2500,8 @@ class App:
         if left <= 0:
             self.sleep_until, self.sleep_index = None, 0
             self.player.stop()
+            if self.spotify.active:
+                self.spotify.stop_playback()
             self.end_sleep_fade()
         elif left <= SLEEP_FADE_S and self.player.want_url:
             if self.sleep_fade_from is None:
@@ -2603,7 +2517,7 @@ class App:
         if night == self.night and not force:
             return
         was, self.night = self.night, night
-        if night and not was and not self.alarm_fade and self.dialog is None:
+        if night and not was:
             if self.player.volume > NIGHT_MAX_VOLUME:
                 self.player.set_volume(NIGHT_MAX_VOLUME)
 
@@ -2682,7 +2596,6 @@ class App:
         old.stop()
         if old is not self.local_player:
             old.shutdown()
-        self.alarm_fade = None
         if group is None:
             self.player = self.local_player
             self.player.set_volume(self.lib.state.get("volume", 60))
@@ -2752,78 +2665,6 @@ class App:
                 log.info("weer ophalen mislukt: %s", err)
 
         self.run_bg(lambda: W.forecast(place["lat"], place["lon"]), done)
-
-    # ---------------------------------------------------------- wekker
-    def alarm_changed(self):
-        self.alarm_next, self.alarm_index = A.next_alarm(self.lib.state, datetime.datetime.now())
-
-    def alarm_label(self):
-        """'Wekker 07:00' als er binnen een dag een wekker afgaat."""
-        if self.alarm_next and self.alarm_next - datetime.datetime.now() < datetime.timedelta(hours=24):
-            return f"Wekker {self.alarm_next:%H:%M}"
-        return None
-
-    def alarm_default_station(self):
-        url = self.lib.state.get("last_url")
-        i = self.lib.index_of(url) if url else -1
-        if i >= 0:
-            return self.lib.stations[i]
-        return self.lib.stations[0] if self.lib.stations else None
-
-    def fire_alarm(self, index=None):
-        items = A.alarms(self.lib.state)
-        if index is None:
-            index = self.alarm_index
-        cfg = items[index] if index is not None and index < len(items) else A.config(self.lib.state)
-        self.alarm_fired = index
-        st = None
-        if cfg["url"]:
-            i = self.lib.index_of(cfg["url"])
-            st = self.lib.stations[i] if i >= 0 else {"url": cfg["url"], "name": cfg["name"] or "Radio"}
-        st = st or self.alarm_default_station()
-        if not st:
-            return
-        if self.dark:
-            self.screen_on()
-        while len(self.stack) > 1:
-            self.pop()
-        self.sleep_until, self.sleep_index = None, 0
-        self.sleep_fade_from = None
-        self.player.set_volume(A.START_VOLUME)
-        self.play_station(st, save=False)
-        self.alarm_fade = (time.monotonic(), A.START_VOLUME, cfg["volume"])
-        self.dialog = Dialog(self, "Goedemorgen!", f"Wekker {time.strftime('%H:%M')} · {st['name']}",
-                             [("Sluimeren", self.snooze, "normal"), ("Stoppen", self.stop_alarm, "normal"),
-                              ("Luisteren", None, "accent")])
-
-    def stop_alarm(self):
-        self.alarm_fade = None
-        self.player.stop()
-
-    def snooze(self):
-        self.player.stop()
-        self.alarm_fade = None
-        self.snooze_at = time.monotonic() + A.SNOOZE_MIN * 60
-        self.toast(f"Wekker gaat over {A.SNOOZE_MIN} minuten weer af")
-
-    def alarm_tick(self, now):
-        if self.alarm_next and datetime.datetime.now() >= self.alarm_next:
-            late = (datetime.datetime.now() - self.alarm_next).total_seconds()
-            index = self.alarm_index
-            self.alarm_changed()
-            if late < 300:  # niet alsnog afgaan als de computer lang uit of bevroren was
-                self.fire_alarm(index)
-        if self.snooze_at and now >= self.snooze_at:
-            self.snooze_at = None
-            self.fire_alarm(self.alarm_fired)
-        if self.alarm_fade:
-            t0, start, target = self.alarm_fade
-            frac = max(0.0, min(1.0, (now - t0) / A.FADE_S))
-            vol = int(start + (target - start) * frac)
-            if vol != self.player.volume:
-                self.player.set_volume(vol)
-            if frac >= 1.0:
-                self.alarm_fade = None
 
     def record_title(self):
         t = (self.player.title or "").strip()
@@ -3046,7 +2887,6 @@ class App:
             self._next_battery = now + 30
             self.battery = SYS.battery()
         self.logos.poll()
-        self.alarm_tick(now)
         self.weather_tick(now)
         self.sonos_tick(now)
         self.news_tick(now)
@@ -3054,6 +2894,7 @@ class App:
         self.record_title()
         self.sleep_tick(now)
         self.night_tick()
+        self.spotify_tick()
         if self._state_dirty_at and now >= self._state_dirty_at:
             self._state_dirty_at = None
             self.lib.save_state()
@@ -3121,4 +2962,5 @@ class App:
             self.player.shutdown()
             if self.player is not self.local_player:
                 self.local_player.shutdown()
+            self.spotify.stop()
             pygame.quit()

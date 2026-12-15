@@ -24,6 +24,7 @@ P.shutil.which = lambda name: None  # geen echte mpv/audio in tests
 SYS.network_status = lambda: ("wifi", "Test")
 SYS.ip_address = lambda: "10.0.0.2"
 SYS.can_install = lambda: False
+S.real_lookup_favicon = S.lookup_favicon
 S.lookup_favicon = lambda st: ""  # geen radio-browser.info in tests
 SONOS.find_groups = lambda timeout=2.0: []  # geen echte Sonos zoeken
 

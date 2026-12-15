@@ -5,7 +5,8 @@ A custom operating system that turns a Windows PC, laptop or tablet into an
 There is no desktop, no browser, no command line and no way to start anything else.
 
 Everything works without accounts or extra hardware. What you already have joins in by itself:
-**Sonos** speakers on the same network show up as places to play the radio.
+**Sonos** speakers on the same network show up as places to play the radio, and the radio shows up as a
+speaker in the **Spotify** app on your phone.
 
 Radio OS runs on a heavily stripped-down Linux (Debian 13) and replaces Windows on the
 device. The USB stick is an **installer**: boot from it, tap Install once, and from then on
@@ -29,8 +30,8 @@ the radio runs from the internal disk, without the stick.
 - **Listen**: tap a station. You get previous/next, play/stop and volume.
   The title of the song that is playing appears when the station sends it.
 - **Station logos** in the lists and next to the playing station, fetched from
-  [radio-browser.info](https://www.radio-browser.info/) and cached on the device.
-  Stations without a logo get their initials.
+  [radio-browser.info](https://www.radio-browser.info/) and cached on the device. If radio-browser has
+  no logo, the radio takes the icon from the station's own website. Stations without any logo get their initials.
 - **Search stations** by name, or pick from *Popular in the Netherlands/Belgium*. Tap **+** to save a station.
 - **Manage stations**: change the order, delete stations or restore the default list.
 - **Sleep timer** of 15, 30, 60 or 90 minutes. In the last minute the sound fades out slowly;
@@ -38,19 +39,13 @@ the radio runs from the internal disk, without the stick.
 - **Autoplay**: after power-on, the last station you picked starts playing right away.
 - **Reconnect**: if the stream or the Wi-Fi drops, the radio retries on its own.
 - **Screen off** for the night: the radio keeps playing. Tap the screen to turn it back on.
-- **Alarm clocks**: up to six alarms, each with its own time, days (every day, weekdays or weekend),
-  station and volume. For example 07:00 on weekdays and 09:30 at the weekend.
-  The volume rises slowly over a minute; snooze gives you 9 more minutes. The device must stay on
-  (the screen can be off).
-- **Day off?** **Volgende wekker overslaan** (Skip next alarm) skips the next alarm just once; after that
-  it goes off as usual again.
 - **Recently played**: a list of the songs you heard, with station and time. Tap one to play that station again.
 - **Brightness** of the screen, adjustable under Settings.
 - **Night mode**: from 22:00, 23:00 or midnight until 07:00 the screen is dimmer and warmer, and the volume
-  stays at 30% or below (an alarm still rings at its own volume).
+  stays at 30% or below.
 - **Play on Sonos**: Sonos speakers and groups on your network are found automatically. Tap the speaker
   button in the top bar (or **Instellingen → Geluid**) and pick a room. The Sonos fetches the stream itself;
-  station, play/stop, volume, sleep timer and alarm then control that speaker. No Sonos account is needed,
+  station, play/stop, volume and sleep timer then control that speaker. No Sonos account is needed,
   and the choice is remembered after a restart.
 
 ### Home screen
@@ -66,7 +61,18 @@ Under Settings you can choose:
 - **Klokscherm bij niets doen** (Clock when idle): after 2, 5 or 15 minutes without a touch, a calm, dimmed
   clock with the weather and the current song appears (dimmer at night). Tap to go back.
 
+### Spotify
+
+The radio appears as **Radio OS** in the Spotify app on your phone, tablet or computer (Spotify Connect,
+like a Sonos or a smart speaker). Pick it there and the music plays on the radio; the screen shows the song,
+the artist and the album cover. The volume buttons and the sleep timer work as usual. Tap a station and the
+radio takes over again. Logging in happens on your phone: the radio itself needs no account.
+Spotify only allows this with **Spotify Premium**. It can be switched off under **Instellingen → Spotify**.
+Playback is done by the open-source [librespot](https://github.com/librespot-org/librespot).
+
 ### Device and settings
+
+- **Themes**: orange, blue, green or a light theme for daytime, under **Instellingen → Thema** (Settings → Theme).
 
 - **Date and weather** in the top bar. Set your town under **Instellingen → Weer** (Settings → Weather);
   tap the weather for today and the next two days. Weather data comes from [Open-Meteo](https://open-meteo.com/)
@@ -193,10 +199,15 @@ During the restart it writes the new version over the old system, shows *Radio O
 You need Linux with Docker. On Windows you can use WSL2 and Docker Desktop.
 
 ```bash
+tools/build-librespot.sh
+```
+
+```bash
 tools/build-in-docker.sh
 ```
 
-The result ends up in `out/radio-os-amd64.iso`. If you run Debian yourself, you can also build without Docker:
+The first command builds librespot (Spotify Connect) for Debian 13; skip it and the radio simply has no
+Spotify. The result ends up in `out/radio-os-amd64.iso`. If you run Debian yourself, you can also build without Docker:
 
 ```bash
 sudo apt install live-build debootstrap xorriso squashfs-tools isolinux syslinux-common grub-efi-amd64-bin grub-pc-bin mtools dosfstools cpio
@@ -256,13 +267,13 @@ at the next boot, from the initramfs, before the system on the disk is in use.
 
 | Folder / file | What |
 |---|---|
-| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), alarm (`alarm.py`) |
+| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), Spotify Connect (`spotify.py`), themes in `ui.py` |
 | `live/` | Configuration for [live-build](https://live-team.pages.debian.net/live-manual/): package list, hook and system files |
 | `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot, copies the system when installing and downloads updates |
 | `live/includes.chroot/usr/lib/radio-os/radio-os-flash` | Runs in the initramfs at boot: writes a downloaded update over the system and puts the storage partition back |
 | `live/includes.chroot/usr/share/plymouth/themes/radio-os/` | Boot screen (images made with `tools/make-splash.py`) |
 | `build.sh` | Builds the ISO with live-build |
-| `tools/` | Building in Docker, writing a USB stick, testing in QEMU (also an update test on an installed disk) |
+| `tools/` | Building in Docker (also librespot for Spotify: `build-librespot.sh`), writing a USB stick, testing in QEMU (also an update test on an installed disk) |
 | `tests/` | Automated tests for the app |
 
 ## Known limitations
@@ -273,3 +284,5 @@ at the next boot, from the initramfs, before the system on the disk is in use.
   firmware is included in the image, but very exotic hardware may lack sound or Wi-Fi.
   A network cable, or USB Wi-Fi and USB sound, almost always work.
 - Internet radio only. Real FM reception needs extra hardware, such as an RTL-SDR stick.
+- Spotify needs Spotify Premium (a Spotify rule for Connect speakers). While Spotify plays on the radio,
+  it always uses the radio's own speakers, even when a Sonos is chosen for the radio.

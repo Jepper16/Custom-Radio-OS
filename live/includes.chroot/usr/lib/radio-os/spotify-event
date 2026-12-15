@@ -1,0 +1,16 @@
+#!/usr/bin/python3
+"""librespot --onevent: schrijft elk Spotify-bericht als één JSON-regel weg voor de radio-app."""
+
+import json
+import os
+import time
+
+KEYS = ("PLAYER_EVENT", "NAME", "ARTISTS", "SHOW_NAME", "ALBUM", "COVERS", "VOLUME", "USER_NAME",
+        "CLIENT_NAME", "DURATION_MS", "POSITION_MS", "TRACK_ID", "URI", "ITEM_TYPE")
+
+path = os.environ.get("RADIO_SPOTIFY_EVENTS")
+if path:
+    rec = {k.lower(): os.environ[k] for k in KEYS if k in os.environ}
+    rec["t"] = time.time()
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
