@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1116">
+<title>Radio OS</title>
+<style>
+  :root { --bg:#0e1116; --panel:#1a1f27; --hi:#262d38; --line:#343c48; --text:#eef0f4; --muted:#969eaa;
+          --accent:#ff8a3d; --good:#5ec878; --bad:#eb5757; }
+  body.light { --bg:#eaedf2; --panel:#ffffff; --hi:#dce1e9; --line:#c4cad4; --text:#161a21; --muted:#5c6471;
+               --good:#1c9146; --bad:#c82d2d; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+         padding-bottom:calc(72px + env(safe-area-inset-bottom)); }
+  header { padding:14px 16px 6px; display:flex; align-items:center; justify-content:space-between; }
+  header h1 { font-size:20px; margin:0; }
+  header small { color:var(--muted); }
+  main { padding:0 12px; max-width:640px; margin:0 auto; }
+  .card { background:var(--panel); border-radius:16px; padding:14px; margin:10px 0; }
+  .row { display:flex; align-items:center; gap:12px; }
+  .logo { width:56px; height:56px; border-radius:12px; background:var(--hi); flex:none; display:flex; align-items:center;
+          justify-content:center; color:var(--accent); font-weight:700; overflow:hidden; }
+  .logo img { width:100%; height:100%; object-fit:contain; background:#f4f4f6; }
+  .big .logo { width:84px; height:84px; font-size:26px; }
+  .name { font-weight:700; font-size:18px; }
+  .big .name { font-size:22px; }
+  .sub { color:var(--muted); font-size:14px; }
+  .grow { flex:1; min-width:0; }
+  .ell { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .controls { display:flex; justify-content:center; align-items:center; gap:14px; margin:14px 0 6px; }
+  button { font:inherit; color:var(--text); background:var(--hi); border:0; border-radius:12px; padding:10px 14px; cursor:pointer; }
+  button:active { filter:brightness(1.3); }
+  button.round { width:52px; height:52px; border-radius:50%; padding:0; font-size:20px; }
+  button.play { width:72px; height:72px; background:var(--accent); color:#111; font-size:28px; }
+  button.accent { background:var(--accent); color:#111; font-weight:700; }
+  button.small { padding:6px 10px; font-size:14px; }
+  button.danger { color:var(--bad); }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  input[type=text], input[type=search], input[type=password], input[type=url], input[inputmode=numeric] {
+    width:100%; font:inherit; color:var(--text); background:var(--hi); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { background:var(--hi); border-radius:999px; padding:8px 12px; font-size:14px; }
+  .chip.on { background:var(--accent); color:#111; font-weight:700; }
+  .list .item { display:flex; align-items:center; gap:12px; padding:8px 4px; border-bottom:1px solid var(--line); }
+  .list .item:last-child { border-bottom:0; }
+  .list .item.on .name { color:var(--accent); }
+  .label { color:var(--muted); font-size:13px; text-transform:uppercase; letter-spacing:.04em; margin:4px 0 8px; }
+  nav { position:fixed; left:0; right:0; bottom:0; display:flex; background:var(--panel); border-top:1px solid var(--line);
+        padding-bottom:env(safe-area-inset-bottom); }
+  nav button { flex:1; background:none; border-radius:0; padding:12px 0; color:var(--muted); font-size:14px; }
+  nav button.on { color:var(--accent); font-weight:700; }
+  .hidden { display:none !important; }
+  .toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:var(--hi); padding:10px 16px;
+           border-radius:12px; box-shadow:0 4px 18px rgba(0,0,0,.3); max-width:90%; }
+  .center { text-align:center; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<header><h1>Radio OS</h1><small id="ver"></small></header>
+
+<main>
+  <!-- koppelen -->
+  <section id="pair" class="hidden">
+    <div class="card">
+      <div class="name">Telefoon koppelen</div>
+      <p class="muted">Op de radio: <b>Instellingen → Bediening via telefoon</b>. Typ de code die daar staat,
+        of scan de QR-code met je camera.</p>
+      <input id="code" inputmode="numeric" maxlength="6" placeholder="6 cijfers" autocomplete="one-time-code">
+      <p><button class="accent" onclick="pair(document.getElementById('code').value)">Koppelen</button>
+        <span id="pairmsg" class="muted"></span></p>
+    </div>
+  </section>
+
+  <!-- nu -->
+  <section id="tab-now" class="tab">
+    <div class="card big">
+      <div class="row">
+        <div class="logo" id="nowlogo"></div>
+        <div class="grow">
+          <div class="name ell" id="nowname">–</div>
+          <div class="sub" id="nowstatus"></div>
+          <div class="ell" id="nowtitle"></div>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="round" id="rewind" title="30 seconden terug" onclick="cmd('rewind')">↺</button>
+        <button class="round" onclick="cmd('prev')">⏮</button>
+        <button class="round play" id="playbtn" onclick="cmd('toggle')">▶</button>
+        <button class="round" onclick="cmd('next')">⏭</button>
+        <button class="round" id="like" title="Nummer bewaren" onclick="cmd('like')">♡</button>
+      </div>
+      <p class="center"><button class="small accent hidden" id="live" onclick="cmd('live')">Terug naar live</button></p>
+      <div class="row"><span>🔈</span><input type="range" id="vol" min="0" max="100" step="5"
+        oninput="volLabel()" onchange="cmd('volume',{value:+this.value})"><span id="volv" class="muted">0%</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Slaaptimer</div>
+      <div class="chips" id="sleep"></div>
+    </div>
+    <div class="card" id="outcard">
+      <div class="label">Afspelen op</div>
+      <div class="chips" id="outputs"></div>
+    </div>
+    <div class="card">
+      <div class="label">Klank</div>
+      <div class="chips" id="presets"></div>
+    </div>
+  </section>
+
+  <!-- zenders -->
+  <section id="tab-stations" class="tab hidden">
+    <div class="card">
+      <div class="row"><div class="label grow">Mijn zenders</div>
+        <button class="small" id="editbtn" onclick="toggleEdit()">Bewerken</button></div>
+      <div class="list" id="stations"></div>
+    </div>
+    <div class="card">
+      <div class="label">Eigen zender toevoegen</div>
+      <input type="text" id="cname" placeholder="Naam"><p></p>
+      <input type="url" id="curl" placeholder="https://… (adres van de stream)">
+      <p><button class="accent" onclick="addCustom()">Toevoegen</button></p>
+    </div>
+  </section>
+
+  <!-- zoeken -->
+  <section id="tab-search" class="tab hidden">
+    <div class="card">
+      <form onsubmit="search(); return false" class="row">
+        <input type="search" id="q" placeholder="Zoek een zender" class="grow">
+        <button class="accent">Zoek</button>
+      </form>
+      <p class="chips">
+        <button class="chip" onclick="popular('NL')">Populair in Nederland</button>
+        <button class="chip" onclick="popular('BE')">Populair in België</button>
+      </p>
+      <div class="chips" id="genres"></div>
+    </div>
+    <div class="card"><div class="label" id="restitle">Resultaten</div><div class="list" id="results"></div></div>
+  </section>
+
+  <!-- bewaard -->
+  <section id="tab-liked" class="tab hidden">
+    <div class="card"><div class="label">Bewaarde nummers</div><div class="list" id="liked"></div></div>
+  </section>
+
+  <!-- wifi -->
+  <section id="tab-wifi" class="tab hidden">
+    <div class="card">
+      <div class="row"><div class="label grow">Wifi van de radio</div>
+        <button class="small" onclick="wifiScan()">Zoeken</button></div>
+      <div class="list" id="wifi"><p class="muted">Tik op Zoeken.</p></div>
+    </div>
+  </section>
+</main>
+
+<nav id="nav">
+  <button data-tab="now" class="on">Nu</button>
+  <button data-tab="stations">Zenders</button>
+  <button data-tab="search">Zoeken</button>
+  <button data-tab="liked">Bewaard</button>
+  <button data-tab="wifi">Wifi</button>
+</nav>
+<div class="toast hidden" id="toast"></div>
+
+<script>
+let S = null, editing = false, timer = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const initials = n => { const w = String(n||"?").replace(/-/g," ").split(/\s+/).filter(x => /^[\p{L}\p{N}]/u.test(x));
+  return !w.length ? "?" : w.length === 1 ? w[0].slice(0,2).toUpperCase() : (w[0][0] + w[1][0]).toUpperCase(); };
+function logo(url, name) {
+  const i = esc(initials(name));
+  return url ? `<img src="${esc(url)}" alt="" onerror="this.parentNode.textContent='${i}'">` : i;
+}
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.remove("hidden");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), 3000); }
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json","X-Radio":"1"},
+                                         body:JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  if (r.status === 401) { showPair(); throw new Error("koppelen"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ("fout " + r.status));
+  return data;
+}
+async function cmd(name, extra) {
+  try { const r = await api("/api/cmd", Object.assign({cmd:name}, extra || {})); if (r.msg) toast(r.msg); refresh(); }
+  catch (e) { if (e.message !== "koppelen") toast(e.message); }
+}
+
+function showPair() { $("pair").classList.remove("hidden"); document.querySelectorAll(".tab").forEach(t => t.classList.add("hidden"));
+  $("nav").classList.add("hidden"); clearInterval(timer); timer = null; }
+async function pair(code) {
+  try { await api("/api/pair", {code}); $("pair").classList.add("hidden"); $("nav").classList.remove("hidden");
+        history.replaceState(null, "", "/"); show("now"); start(); toast("Gekoppeld"); }
+  catch (e) { $("pairmsg").textContent = e.message; }
+}
+
+function show(tab) {
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("hidden", t.id !== "tab-" + tab));
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.tab));
+
+function volLabel() { $("volv").textContent = $("vol").value + "%"; }
+function render() {
+  if (!S) return;
+  document.body.classList.toggle("light", !!S.light);
+  document.documentElement.style.setProperty("--accent", S.accent);
+  $("ver").textContent = "versie " + S.version;
+  const n = S.now;
+  $("nowlogo").innerHTML = logo(n.logo, n.name);
+  $("nowname").textContent = n.name || "Kies een zender";
+  $("nowstatus").textContent = n.status || "";
+  $("nowtitle").textContent = n.title || "";
+  $("playbtn").textContent = {pause:"⏸", stop:"■", play:"▶"}[S.icon] || "▶";
+  $("rewind").classList.toggle("hidden", !S.can_rewind);
+  $("live").classList.toggle("hidden", !S.behind);
+  $("like").classList.toggle("hidden", !S.song);
+  $("like").textContent = S.liked_now ? "♥" : "♡";
+  if (document.activeElement !== $("vol")) { $("vol").value = S.volume; volLabel(); }
+  $("sleep").innerHTML = S.sleep_steps.map(m => `<button class="chip ${m === S.sleep_step ? "on" : ""}"
+     onclick="cmd('sleep',{minutes:${m}})">${m ? m + " min" : "Uit"}</button>`).join("") +
+     (S.sleep_left ? `<span class="muted">nog ${S.sleep_left} min</span>` : "");
+  $("outcard").classList.toggle("hidden", S.outputs.length < 2);
+  $("outputs").innerHTML = S.outputs.map(o => `<button class="chip ${o.active ? "on" : ""}"
+     onclick='cmd("output",{id:${JSON.stringify(o.id)}})'>${esc(o.name)}</button>`).join("");
+  $("presets").innerHTML = S.presets.map(([k, label]) => `<button class="chip ${k === S.preset ? "on" : ""}"
+     onclick="cmd('preset',{key:'${k}'})">${esc(label.split(" · ")[0])}</button>`).join("");
+  $("stations").innerHTML = S.stations.map((s, i) => `<div class="item ${s.url === n.url ? "on" : ""}">
+     <div class="logo">${logo(s.favicon, s.name)}</div>
+     <div class="grow" onclick="cmd('play',{index:${i}})"><div class="name ell">${esc(s.name)}</div>
+       <div class="sub ell">${esc(s.info)}</div></div>
+     ${editing ? `<button class="small" onclick="cmd('move',{index:${i},delta:-1})">▲</button>
+       <button class="small" onclick="cmd('move',{index:${i},delta:1})">▼</button>
+       <button class="small danger" onclick="if(confirm('${esc(s.name).replace(/'/g, "")} verwijderen?'))cmd('remove',{index:${i}})">✕</button>` : ""}
+     </div>`).join("") || `<p class="muted">Nog geen zenders.</p>`;
+  $("liked").innerHTML = S.liked.map(l => `<div class="item"><div class="grow"><div class="name">${esc(l.title)}</div>
+     <div class="sub">${esc(l.station)} · ${esc(l.date)} ${esc(l.time)}</div></div>
+     <button class="small danger" onclick="cmd('unlike',{index:${l.index}})">✕</button></div>`).join("")
+     || `<p class="muted">Tik op het hartje bij een nummer om het hier te bewaren.</p>`;
+}
+function toggleEdit() { editing = !editing; $("editbtn").textContent = editing ? "Klaar" : "Bewerken"; render(); }
+
+async function refresh() {
+  try { S = await api("/api/state"); render(); } catch (e) { /* koppelen of geen verbinding */ }
+}
+function start() { refresh(); loadGenres(); if (!timer) timer = setInterval(refresh, 2000); }
+async function loadGenres() {
+  try { $("genres").innerHTML = (await api("/api/genres")).genres.map(([label, tag]) =>
+        `<button class="chip" onclick='genre(${JSON.stringify(tag)}, ${JSON.stringify(label)})'>${esc(label)}</button>`).join(""); }
+  catch (e) {}
+}
+
+let RES = [];
+function showResults(title, list) {
+  RES = list; $("restitle").textContent = title;
+  $("results").innerHTML = list.map((s, i) => `<div class="item"><div class="logo">${logo(s.favicon, s.name)}</div>
+     <div class="grow" onclick="playResult(${i})"><div class="name ell">${esc(s.name)}</div><div class="sub ell">${esc(s.info)}</div></div>
+     <button class="small" onclick="playResult(${i})">▶</button>
+     <button class="small accent" onclick="addResult(${i})">+</button></div>`).join("") || `<p class="muted">Niets gevonden.</p>`;
+}
+async function load(title, path) {
+  showResults(title + " – zoeken…", []);
+  try { showResults(title, (await api(path)).results); } catch (e) { showResults(title, []); toast(e.message); }
+}
+function search() { const q = $("q").value.trim(); if (q) load("Zoeken: " + q, "/api/search?q=" + encodeURIComponent(q)); }
+function popular(cc) { load("Populair in " + (cc === "NL" ? "Nederland" : "België"), "/api/popular?cc=" + cc); }
+function genre(tag, label) { load(label, "/api/genre?tag=" + encodeURIComponent(tag)); }
+function playResult(i) { cmd("play", {station: RES[i]}); }
+function addResult(i) { cmd("add", {station: RES[i]}); }
+function addCustom() { cmd("custom", {name:$("cname").value, url:$("curl").value}).then(() => { $("cname").value = ""; $("curl").value = ""; }); }
+
+async function wifiScan() {
+  $("wifi").innerHTML = `<p class="muted">Zoeken…</p>`;
+  try {
+    const nets = (await api("/api/wifi")).networks;
+    $("wifi").innerHTML = nets.map((n, i) => `<div class="item"><div class="grow"><div class="name">${esc(n.ssid)}</div>
+      <div class="sub">${n.active ? "Verbonden · " : ""}signaal ${n.signal}%${n.secure ? " · beveiligd" : ""}</div></div>
+      ${n.active ? "" : `<button class="small accent" onclick='wifiJoin(${JSON.stringify(n.ssid)}, ${n.secure})'>Verbinden</button>`}
+      </div>`).join("") || `<p class="muted">Geen netwerken gevonden.</p>`;
+  } catch (e) { $("wifi").innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+}
+async function wifiJoin(ssid, secure) {
+  const pw = secure ? prompt("Wachtwoord voor " + ssid) : null;
+  if (secure && pw === null) return;
+  toast("Verbinden met " + ssid + "…");
+  try { const r = await api("/api/wifi", {ssid, password: pw}); toast(r.msg || (r.ok ? "Verbonden" : "Niet gelukt")); wifiScan(); }
+  catch (e) { toast(e.message); }
+}
+
+(async function init() {
+  const code = new URLSearchParams(location.search).get("code");
+  if (code) await pair(code);
+  else start();
+})();
+</script>
+</body>
+</html>

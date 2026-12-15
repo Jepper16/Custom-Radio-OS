@@ -545,9 +545,9 @@ def test_home_screen_and_news(monkeypatch):
         tap(app, rect.center)                                  # kop openen
         assert app.dialog and app.dialog.title == "Eerste & bericht"
         app.dialog.buttons[0].action()
-        before = app.player.want_url
-        tap(app, app.screen.btn_play.rect.center)              # minispeler: afspelen/stoppen
-        assert app.player.want_url != before
+        before = (app.player.want_url, app.player.paused)
+        tap(app, app.screen.btn_play.rect.center)              # minispeler: afspelen/pauzeren
+        assert (app.player.want_url, app.player.paused) != before
         tap(app, app.screen.btn_radio.rect.center)             # terug naar de radio
         assert isinstance(app.screen, ui.MainScreen)
     # nieuwsbron wisselen en uitzetten
@@ -1026,3 +1026,171 @@ def test_spotify_refused_in_app(tmp_path):
         assert labels[0] == "Spotify aan" and "Probleem" in labels
     finally:
         app.spotify.stop()
+
+
+def _http(app, method, path, body=None, cookie=None, radio_header=True):
+    """Verzoek aan de webpagina van de radio; de hoofdlus draait ondertussen door (zoals echt)."""
+    import http.client
+    import json
+    import threading
+    out = {}
+
+    def go():
+        c = http.client.HTTPConnection("127.0.0.1", app.remote.port, timeout=10)
+        headers = {"Content-Type": "application/json"}
+        if radio_header:
+            headers["X-Radio"] = "1"
+        if cookie:
+            headers["Cookie"] = cookie
+        c.request(method, path, json.dumps(body) if body is not None else None, headers)
+        r = c.getresponse()
+        data = r.read()
+        out["status"], out["cookie"] = r.status, r.getheader("Set-Cookie")
+        try:
+            out["json"] = json.loads(data)
+        except ValueError:
+            out["text"] = data.decode("utf-8", "replace")
+    t = threading.Thread(target=go)
+    t.start()
+    while t.is_alive():
+        app.step()
+        t.join(0.02)
+    return out
+
+
+def test_remote_control(monkeypatch):
+    monkeypatch.delenv("RADIO_NO_REMOTE")
+    app = make_app()
+    assert app.remote and app.remote.port
+    try:
+        page = _http(app, "GET", "/")
+        assert page["status"] == 200 and "Radio OS" in page["text"]
+        assert _http(app, "GET", "/api/state")["status"] == 401                 # nog niet gekoppeld
+        code = app.remote.new_code()
+        assert _http(app, "POST", "/api/pair", {"code": code}, radio_header=False)["status"] == 403
+        assert _http(app, "POST", "/api/pair", {"code": "000000" if code != "000000" else "111111"})["status"] == 403
+        r = _http(app, "POST", "/api/pair", {"code": code})
+        assert r["status"] == 200 and "HttpOnly" in r["cookie"]
+        cookie = r["cookie"].split(";")[0]
+        st = _http(app, "GET", "/api/state", cookie=cookie)["json"]
+        assert st["version"] == ui.VERSION and len(st["stations"]) == len(app.lib.stations)
+        assert st["accent"].startswith("#") and st["outputs"][0]["name"] == "Deze radio"
+
+        def cmd(**kw):
+            return _http(app, "POST", "/api/cmd", kw, cookie=cookie)["json"]
+        cmd(cmd="play", index=1)
+        assert app.current_url == app.lib.stations[1]["url"]
+        cmd(cmd="volume", value=35)
+        assert app.player.volume == 35
+        cmd(cmd="sleep", minutes=30)
+        assert app.sleep_until and _http(app, "GET", "/api/state", cookie=cookie)["json"]["sleep_step"] == 30
+        cmd(cmd="toggle")
+        assert app.player.paused
+        cmd(cmd="preset", key="nacht")
+        assert app.sound_preset() == "nacht"
+        assert not cmd(cmd="custom", name="X", url="geen adres")["ok"]
+        r = cmd(cmd="custom", name="Mijn zender", url="https://stream.example/live.mp3")
+        assert r["ok"] and app.lib.stations[-1]["name"] == "Mijn zender"
+        cmd(cmd="remove", index=len(app.lib.stations) - 1)
+        assert app.lib.stations[-1]["name"] != "Mijn zender"
+        assert cmd(cmd="bestaat-niet")["ok"] is False
+        # gekoppelde telefoon blijft gekoppeld na een herstart van de radio
+        assert len(S.Library().state["remote_tokens"]) == 1
+        app.remote.unpair_all()
+        assert _http(app, "GET", "/api/state", cookie=cookie)["status"] == 401
+        # het scherm op de radio toont een QR-code met het adres en de code
+        app.ip = "192.168.1.5"
+        scr = ui.RemoteScreen(app)
+        app.push(scr)
+        app.step()
+        assert scr.qr and scr._qr_for == f"http://192.168.1.5:{app.remote.port}/?code={scr.code}"
+        row = [r for r in ui.SettingsScreen(app).rows() if r["label"] == "Bediening via telefoon"][0]
+        assert "192.168.1.5" in row["sub"]
+        app.toggle_remote()
+        assert app.remote is None and app.lib.state["remote"] is False
+    finally:
+        if app.remote:
+            app.remote.close()
+        app.lib.state.update(remote=True, remote_tokens=[], sound="normaal")
+        app.lib.save_state()
+
+
+def test_remote_wrong_codes_lock():
+    from radio_os import remote as RM
+
+    class Api:
+        pass
+    r = RM.Remote(Api(), ports=(0,))
+    try:
+        code = r.new_code()
+        for _ in range(RM.MAX_TRIES):
+            assert r.pair("x") is None
+        assert r.pair(code) is None          # te vaak fout: eerst een nieuwe code nodig
+        assert r.pair(r.new_code())
+    finally:
+        r.close()
+
+
+def test_pause_like_preset():
+    app = make_app()
+    app.play_station(app.lib.stations[0])
+    assert app.play_icon() == "pause"
+    app.toggle_play()
+    assert app.player.paused and app.player.want_url and app.play_icon() == "play"
+    assert app.now_playing()["status"][0].startswith("Gepauzeerd")
+    app.toggle_play()
+    assert not app.player.paused
+    app.player.behind = 95
+    assert app.can_go_live() and "1:35 achter live" in app.now_playing()["status"][0]
+    # nummer bewaren
+    app.player.title = "Doe Maar - De Bom"
+    assert app.song_title() == "Doe Maar - De Bom" and not app.is_liked(app.song_title())
+    app.like_current()
+    assert app.is_liked("Doe Maar - De Bom") and S.load_liked()[-1]["station"] == app.lib.stations[0]["name"]
+    app.like_current()
+    assert len(app.liked) == 1                                   # niet dubbel
+    scr = ui.LikedScreen(app)
+    assert scr.rows()[0]["label"] == "Doe Maar - De Bom"
+    app.unlike(scr.rows()[0]["index"])
+    assert app.liked == [] and S.load_liked() == []
+    # klankstanden
+    app.next_preset()
+    assert app.sound_preset() == "bas" and app.local_player.af == ui.P.PRESETS["bas"][1]
+    assert make_app().local_player.af == ui.P.PRESETS["bas"][1]  # blijft na een herstart
+    app.set_preset("normaal")
+    assert app.local_player.af == ""
+    app.player.stop()
+
+
+def test_custom_station_and_genres(monkeypatch):
+    assert S.custom_station("A", "ftp://x") is None and S.custom_station("", "https://radio.nl/s.mp3")["name"] == "radio.nl"
+    app = make_app()
+    manage = ui.ManageScreen(app)
+    app.push(manage)
+    manage.tap_row(0, manage.rows()[0], (5, 5), pygame.Rect(0, 0, 500, 50))
+    assert isinstance(app.screen, ui.TextInputScreen)
+
+    def enter(text):
+        app.screen.value = text
+        app.screen.submit()
+    enter("geen adres")                                         # fout: opnieuw vragen met uitleg
+    assert isinstance(app.screen, ui.TextInputScreen) and app.screen.note
+    enter("https://stream.example/eigen.mp3")
+    assert app.screen.title == "Naam van de zender"
+    enter("Eigen Zender")
+    assert app.screen is manage
+    assert app.lib.stations[-1] == {"name": "Eigen Zender", "url": "https://stream.example/eigen.mp3",
+                                    "info": "Eigen zender"}
+    app.lib.remove(len(app.lib.stations) - 1)
+    # genres
+    monkeypatch.setattr(S, "by_tag", lambda tag: [{"name": f"{tag} FM", "url": f"http://{tag}", "info": ""}])
+    while len(app.stack) > 1:
+        app.pop()
+    search = ui.SearchScreen(app)
+    app.push(search)
+    search.btn_genres.action()
+    genres = app.screen
+    assert isinstance(genres, ui.GenreScreen) and genres.rows()[3]["label"] == "Jazz"
+    genres.tap_row(3, genres.rows()[3], (5, 5), pygame.Rect(0, 0, 500, 50))
+    assert app.screen is search
+    assert _until(lambda: search.results, app.step) and search.results[0]["name"] == "jazz FM"

@@ -16,11 +16,23 @@ log = logging.getLogger("radio.player")
 STOPPED = "stopped"
 CONNECTING = "connecting"
 PLAYING = "playing"
+PAUSED = "paused"
 BUFFERING = "buffering"
 ERROR = "error"
 
 # Wachttijden (seconden) tussen herverbindpogingen als een stream wegvalt
 RETRY_DELAYS = [2, 3, 5, 10, 20, 30]
+
+# Klankstanden: mpv-geluidsfilters (ffmpeg)
+PRESETS = {
+    "normaal": ("Normaal", ""),
+    "bas": ("Meer bas", "lavfi=[bass=g=7:f=110]"),
+    "spraak": ("Spraak", "lavfi=[highpass=f=150,lowpass=f=6500,equalizer=f=2500:t=q:w=1:g=4]"),
+    "nacht": ("Nacht · harde stukken zachter",
+              "lavfi=[acompressor=threshold=0.125:ratio=6:attack=20:release=250:makeup=2]"),
+}
+PRESET_ORDER = ["normaal", "bas", "spraak", "nacht"]
+BEHIND_LIVE = 8      # zoveel seconden of meer achter: 'Live'-knop tonen
 
 
 class Player:
@@ -31,6 +43,10 @@ class Player:
         self.title = ""          # 'Nu speelt'-tekst uit de stream (ICY-metadata)
         self.error = ""
         self.want_url = None     # de stream die we willen horen (None = stil)
+        self.paused = False      # gepauzeerd: mpv blijft de stream bufferen (verder luisteren/terugspoelen)
+        self.behind = 0.0        # seconden achter live (door pauzeren of terugspoelen)
+        self.af = ""             # geluidsfilter van de klankstand
+        self.can_pause = True
         self._proc = None
         self._sock = None
         self._lock = threading.Lock()
@@ -61,12 +77,17 @@ class Player:
             f"--volume={self.volume}",
             "--volume-max=100",
             "--cache=yes",
-            "--cache-secs=8",
+            # ruime buffer: bij pauzeren loopt de stream door, terugspoelen kan tot ~10 minuten
+            "--cache-secs=1200",
+            "--demuxer-max-bytes=48MiB",
+            "--demuxer-max-back-bytes=24MiB",
             "--network-timeout=15",
             "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
             "--user-agent=RadioOS/1.0",
         ]
         # extra mpv-opties, bijv. RADIO_MPV_EXTRA="--audio-device=alsa/hdmi"
+        if self.af:
+            cmd.append(f"--af={self.af}")
         cmd += os.environ.get("RADIO_MPV_EXTRA", "").split()
         log.info("mpv starten")
         self._proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
@@ -89,6 +110,7 @@ class Player:
         self._command("observe_property", 1, "metadata")
         self._command("observe_property", 2, "paused-for-cache")
         self._command("observe_property", 3, "media-title")
+        self._command("observe_property", 4, "demuxer-cache-duration")
         return True
 
     def _ensure_running(self):
@@ -147,6 +169,7 @@ class Player:
             self.error = self.error or "Speler kon niet starten"
             return
         self.state = CONNECTING
+        self.paused, self.behind = False, 0.0
         self._command("loadfile", url, "replace")
         self._command("set_property", "pause", False)
 
@@ -155,7 +178,36 @@ class Player:
         self._retry_at = None
         self.state = STOPPED
         self.title = ""
+        self.paused, self.behind = False, 0.0
         self._command("stop")
+
+    def pause(self):
+        """Pauzeren; de stream wordt doorgebufferd, zodat je daarna verder luistert waar je was."""
+        if self.want_url and not self.paused:
+            self.paused = True
+            self.state = PAUSED
+            self._command("set_property", "pause", True)
+
+    def resume(self):
+        if self.want_url and self.paused:
+            self.paused = False
+            self.state = PLAYING
+            self._command("set_property", "pause", False)
+
+    def rewind(self, seconds=30):
+        """Terugspoelen in wat al binnen is (blijft binnen de buffer)."""
+        if self.want_url:
+            self._command("seek", -abs(seconds), "relative")
+            self.behind += abs(seconds)
+
+    def go_live(self):
+        """Terug naar live: de stream opnieuw openen."""
+        if self.want_url:
+            self.play(self.want_url)
+
+    def set_filter(self, af):
+        self.af = af or ""
+        self._command("set_property", "af", self.af)
 
     def set_volume(self, vol):
         self.volume = max(0, min(100, int(vol)))
@@ -204,13 +256,16 @@ class Player:
                 t = lower.get("icy-title") or lower.get("title") or ""
                 if t.strip() and t.strip() not in ("-", " - "):
                     self.title = t.strip()
+            elif prop == "demuxer-cache-duration" and isinstance(data, (int, float)):
+                # wat er al binnen is maar nog niet gespeeld: zo ver zit je achter live
+                self.behind = float(data) if data > BEHIND_LIVE else 0.0
             elif prop == "paused-for-cache" and self.want_url:
                 if data is True:
                     self.state = BUFFERING
                 elif data is False and self.state == BUFFERING:
-                    self.state = PLAYING
+                    self.state = PAUSED if self.paused else PLAYING
         elif name == "playback-restart" and self.want_url:
-            self.state = PLAYING
+            self.state = PAUSED if self.paused else PLAYING
             self.error = ""
             self._retry_index = 0
         elif name == "end-file":

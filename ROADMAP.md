@@ -16,10 +16,11 @@ Every item on this roadmap has to fit these rules:
    (BIOS, UEFI, updating an installed radio, touchscreen, Spotify) must pass, or there is no release.
 5. **Updating never wipes anything.** Stations, Wi-Fi, Bluetooth and settings survive every update.
 
-## Where we are: 3.9
+## Where we are: 4.0
 
 Internet radio with a home screen (clock, weather, rain radar, news, favourites), Sonos, Spotify Connect,
-themes, night mode, touchscreen, Bluetooth and updates over the air.
+themes, night mode, touchscreen, Bluetooth and updates over the air. Since 4.0 also **control from your phone**
+and everything from phase 4.x below.
 
 ---
 
@@ -35,25 +36,25 @@ Small releases that make what exists more reliable. No big new features.
 | Sonos tested on real speakers | Discovery, playback and volume were tested against a simulated Sonos only. |
 | Diagnostics screen | One screen with version, network, sound output, touchscreen and Spotify status, to make problems easy to report. |
 
-## 4.0: control from your phone
+## 4.0: control from your phone ✅ done in 4.0
 
 The biggest wish that fits the principles: use the radio from the sofa without installing an app.
 
 | Item | How |
 |---|---|
-| **Web page on the home network** | Open `http://radio.local` (or scan a QR code on the radio's screen) on any phone or laptop in the house. |
+| **Web page on the home network** | Scan the QR code on the radio's screen, or open the address it shows (`http://<radio's address>`), on any phone or laptop in the house. A `radio.local` name is still to come. |
 | Remote control | Pick a station, play/stop, volume, sleep timer and output (radio, Sonos). |
 | Easy typing | Search stations and enter Wi-Fi details with your phone's keyboard instead of the on-screen one. |
 | Safety | Only reachable on the home network; a short code shown on the radio's screen links a phone the first time. |
 
-## 4.x: more from the radio itself
+## 4.x: more from the radio itself ✅ done in 4.0
 
 | Item | How |
 |---|---|
 | **Add your own station** | Paste a stream link (easiest from the phone page). For stations radio-browser does not know. |
 | **Save a song** | One tap on the song title adds it to a list of songs you liked, with station and time. Visible on the phone page too. |
 | Discover by genre | Browse jazz, classical, 80s, news, … with the most popular stations per genre (radio-browser). |
-| Sound presets | "More bass", "Speech" and "Night" (loud passages quieter), applied to the radio and Spotify. |
+| Sound presets | "More bass", "Speech" and "Night" (loud passages quieter), for the radio on its own speakers. Spotify still to come. |
 | Pause and rewind | Keep the last few minutes of a stream, so you can continue after the doorbell. |
 
 ## 5.0: more things you already have

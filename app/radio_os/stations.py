@@ -21,6 +21,9 @@ DEFAULT_STATE = {
     "autoplay": True,
     "scroll_invert": False,
     # Let op: alleen sleutels die hier staan worden na een herstart weer ingelezen.
+    "sound": "normaal",     # klankstand (player.PRESETS)
+    "remote": True,         # bediening via telefoon (webpagina op het thuisnetwerk)
+    "remote_tokens": [],    # gekoppelde telefoons
     "theme": "oranje",      # kleuren: oranje, blauw, groen of licht
     "spotify": True,        # Spotify Connect aan (de radio verschijnt in de Spotify-app)
     "spotify_volume": 70,
@@ -35,6 +38,29 @@ DEFAULT_STATE = {
 
 HISTORY_MAX = 100
 LOGO_VERSION = 2   # 2: ook logo's van de website van de zender
+
+
+LIKED_MAX = 500
+
+
+def load_liked():
+    """Bewaarde nummers ('nummers die ik leuk vond')."""
+    try:
+        with open(os.path.join(config_dir(), "liked.json"), encoding="utf-8") as f:
+            items = json.load(f)
+        return [i for i in items if isinstance(i, dict) and i.get("title")][-LIKED_MAX:]
+    except (OSError, ValueError):
+        return []
+
+
+def save_liked(items):
+    path = os.path.join(config_dir(), "liked.json")
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(items[-LIKED_MAX:], f, ensure_ascii=False)
+        os.replace(path + ".tmp", path)
+    except OSError as exc:
+        log.warning("bewaarde nummers niet opgeslagen: %s", exc)
 
 
 def load_history():
@@ -329,3 +355,27 @@ def site_logo(homepage):
         if any(head.startswith(m) for m in IMAGE_MAGIC) and len(data) > 100:
             return url
     return ""
+
+
+# Genres: (naam op het scherm, tag op radio-browser)
+GENRES = [
+    ("Pop", "pop"), ("Rock", "rock"), ("Dance", "dance"), ("Jazz", "jazz"), ("Klassiek", "classical"),
+    ("Nieuws & praat", "news"), ("Jaren 80", "80s"), ("Jaren 90", "90s"), ("Hiphop", "hip hop"),
+    ("Soul & R&B", "soul"), ("Chill & lounge", "chillout"), ("Country", "country"), ("Blues", "blues"),
+    ("Metal", "metal"), ("Nederlandstalig", "dutch"), ("Kinderen", "kids"),
+]
+
+
+def by_tag(tag, limit=40):
+    params = {"limit": limit, "hidebroken": "true", "order": "clickcount", "reverse": "true"}
+    return _convert(_api(f"/json/stations/bytagexact/{urllib.parse.quote(tag)}", params))
+
+
+def custom_station(name, url):
+    """Eigen zender uit een ingetypt adres, of None als het geen stream-adres is."""
+    url = (url or "").strip()
+    name = (name or "").strip()
+    parts = urllib.parse.urlparse(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc or " " in url:
+        return None
+    return {"name": name or parts.netloc, "url": url, "info": "Eigen zender"}

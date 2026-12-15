@@ -35,7 +35,7 @@ ARGS=(-m 4096 -smp 2
       -device usb-tablet
       -device virtio-multitouch-pci
       -vga std
-      -nic user,model=virtio-net-pci
+      -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:${WEB_PORT:-8080}-:80"
       -audiodev none,id=snd -device intel-hda -device hda-duplex,audiodev=snd)
 [ -w /dev/kvm ] && ARGS+=(-enable-kvm -cpu host)
 if [ "$FIRMWARE" = "uefi" ]; then
@@ -52,7 +52,7 @@ if [ -n "${HEADLESS:-}" ]; then
     QPID=$!
     python3 - "$MON" "${EARLY:-0}" "${EARLY_SHOT:-$WORK/early.ppm}" "$HEADLESS" "${SHOT:-$WORK/screen.ppm}" \
         "$QMP" <<'PY'
-import json, socket, sys, time
+import json, os, socket, sys, time
 mon, early, early_shot, late, shot = sys.argv[1], float(sys.argv[2]), sys.argv[3], float(sys.argv[4]), sys.argv[5]
 t0 = time.monotonic()
 
@@ -92,12 +92,31 @@ def touch(x, y):
     print("aanraking verstuurd:", r1, r2, flush=True)
 
 
+def web_check(port):
+    """De webpagina voor de telefoon: bereikbaar, en zonder koppeling geen toegang tot de radio."""
+    import urllib.error
+    import urllib.request
+    base = f"http://127.0.0.1:{port}"
+    try:
+        page = urllib.request.urlopen(base + "/", timeout=10).read().decode("utf-8", "replace")
+        try:
+            urllib.request.urlopen(base + "/api/state", timeout=10)
+            locked = False
+        except urllib.error.HTTPError as exc:
+            locked = exc.code == 401
+        ok = "Radio OS" in page and locked
+        print("webpagina", "ok" if ok else "FOUT", f"(pagina {len(page)} tekens, beveiligd={locked})", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print("webpagina FOUT:", exc, flush=True)
+
+
 qmp("qmp_capabilities")
 for at, path in ([(early, early_shot)] if early else []) + [(late, shot)]:
     if path == shot:
         # ruim een minuut voor het einde: Linux schrijft het logboek pas na zo'n 30 s naar de schijf
         time.sleep(max(0.0, at - 75 - (time.monotonic() - t0)))
         touch(0.97, 0.03)
+        web_check(int(os.environ.get("WEB_PORT", "8080")))
         # zoals iemand die even een toets indrukt: haalt het klokscherm (na 5 min niets doen) weg
         time.sleep(max(0.0, at - 5 - (time.monotonic() - t0)))
         s.sendall(b"sendkey shift\n")

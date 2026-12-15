@@ -12,6 +12,7 @@ import pygame
 
 from . import touch as TOUCH
 from . import spotify as SP
+from . import remote as RM
 from . import logos as L
 from . import news as NEWS
 from . import player as P
@@ -156,6 +157,27 @@ def draw_icon(surf, kind, rect, color):
     elif kind == "stop":
         pygame.draw.rect(surf, color, pygame.Rect(cx - s * 0.8, cy - s * 0.8, s * 1.6, s * 1.6),
                          border_radius=int(s * 0.2))
+    elif kind == "pause":
+        for dx in (-0.45, 0.45):
+            pygame.draw.rect(surf, color, pygame.Rect(cx + dx * s - s * 0.3, cy - s * 0.85, s * 0.6, s * 1.7),
+                             border_radius=int(s * 0.15))
+    elif kind in ("heart", "heart-full"):
+        r = s * 0.5
+        pts = [(cx, cy + s * 0.9)]
+        for i in range(0, 181, 15):
+            a = math.radians(180 + i)
+            pts.append((cx - r + math.cos(a) * r, cy - s * 0.2 + math.sin(a) * r))
+        for i in range(0, 181, 15):
+            a = math.radians(180 + i)
+            pts.append((cx + r + math.cos(a) * r, cy - s * 0.2 + math.sin(a) * r))
+        pygame.draw.polygon(surf, color, pts, 0 if kind == "heart-full" else max(2, int(s * 0.16)))
+    elif kind == "rewind":
+        w = max(2, int(s * 0.16))
+        box = pygame.Rect(cx - s * 0.85, cy - s * 0.85, s * 1.7, s * 1.7)
+        pygame.draw.arc(surf, color, box, math.radians(-200), math.radians(110), w)
+        tip = (cx - s * 0.85 * math.cos(math.radians(20)), cy - s * 0.85 * math.sin(math.radians(20)))
+        pygame.draw.polygon(surf, color, [(tip[0] - s * 0.35, tip[1] - s * 0.05), (tip[0] + s * 0.3, tip[1] - s * 0.1),
+                                          (tip[0] - s * 0.05, tip[1] + s * 0.45)])
     elif kind in ("next", "prev"):
         d = 1 if kind == "next" else -1
         a = s * 0.9
@@ -495,6 +517,12 @@ class MainScreen(Screen):
                                icon="prev", action=lambda: app.step_station(-1), style="ghost")
         self.btn_next = Button((r.centerx + big // 2 + u * 3, cy - small // 2, small, small),
                                icon="next", action=lambda: app.step_station(1), style="ghost")
+        side = int(small * 0.75)
+        self.btn_rewind = Button((r.x + u * 2, cy - side // 2, side, side), icon="rewind",
+                                 action=lambda: app.rewind(30), style="ghost")
+        self.btn_like = Button((r.right - u * 2 - side, cy - side // 2, side, side), icon="heart",
+                               action=app.like_current, style="ghost")
+        self.btn_live = Button((0, 0, 1, 1), "Live", action=app.go_live, style="accent")
         vb = int(small * 0.8)
         vy = r.bottom - vb - u
         self.btn_vdown = Button((r.x + u * 2, vy, vb, vb), icon="minus", action=lambda: app.change_volume(-5))
@@ -512,7 +540,8 @@ class MainScreen(Screen):
                     for i, (lbl, act) in enumerate(labels)]
         self.btn_sleep = self.nav[2]
         self.btn_out = Button((0, 0, 1, 1), "", lambda: app.push(SoundScreen(app)), icon="speaker")
-        self.buttons = [self.btn_play, self.btn_prev, self.btn_next, self.btn_vdown, self.btn_vup] + self.nav
+        self.buttons = [self.btn_play, self.btn_prev, self.btn_next, self.btn_vdown, self.btn_vup,
+                        self.btn_rewind, self.btn_like, self.btn_live] + self.nav
 
     def show_output(self):
         return bool(self.app.sonos_groups) or self.app.player is not self.app.local_player
@@ -626,6 +655,11 @@ class MainScreen(Screen):
         y = rr.bottom + u
         status, scol = np["status"]
         rr = blit_text(surf, app.fonts, status, app.fs_small, scol, (tx, y), max_w=tw)
+        self.btn_live.enabled = app.can_go_live()
+        if self.btn_live.enabled:
+            lw = app.fonts.get(app.fs_small, True).size("Live")[0] + u * 4
+            self.btn_live.rect = pygame.Rect(rr.right + u * 2, rr.centery - app.fs_small * 0.75, lw, app.fs_small * 1.5)
+            self.btn_live.draw(surf, app, app.pressed(self.btn_live.rect))
         y = rr.bottom + u
         if np["title"]:
             font = app.fonts.get(app.fs_normal)
@@ -633,10 +667,19 @@ class MainScreen(Screen):
                 rr = blit_text(surf, app.fonts, line, app.fs_normal, TEXT, (tx, y))
                 y = rr.bottom
         # knoppen
-        playing = np["playing"]
-        self.btn_play.icon = "stop" if playing else "play"
+        self.btn_play.icon = app.play_icon()
         for b in (self.btn_prev, self.btn_play, self.btn_next, self.btn_vdown, self.btn_vup):
             b.draw(surf, app, app.pressed(b.rect))
+        self.btn_rewind.enabled = app.can_rewind()
+        if self.btn_rewind.enabled:
+            self.btn_rewind.draw(surf, app, app.pressed(self.btn_rewind.rect))
+            blit_text(surf, app.fonts, "30 s", int(app.fs_small * 0.8), MUTED,
+                      (self.btn_rewind.rect.centerx, self.btn_rewind.rect.bottom), "midtop")
+        self.btn_like.enabled = bool(app.song_title())
+        if self.btn_like.enabled:
+            liked = app.is_liked(app.song_title())
+            self.btn_like.icon = "heart-full" if liked else "heart"
+            self.btn_like.draw(surf, app, app.pressed(self.btn_like.rect))
         # volume
         vr = self.vol_rect
         pygame.draw.rect(surf, LINE, vr, border_radius=u)
@@ -891,7 +934,7 @@ class HomeScreen(Screen):
             sub = app.player.title or (f"Op {app.output_name()}" if app.player is not app.local_player else
                                        ("Speelt" if app.player.state == P.PLAYING else "Tik op Radio voor alle zenders"))
         blit_text(surf, app.fonts, sub, app.fs_small, MUTED, (x, m.centery + 2), "topleft", max_w=maxw)
-        self.btn_play.icon = "stop" if np["playing"] else "play"
+        self.btn_play.icon = app.play_icon()
         for b in self.buttons:
             b.draw(surf, app, app.pressed(b.rect))
 
@@ -945,12 +988,14 @@ class SearchScreen(Screen):
         self.field = pygame.Rect(bar, u, w - bar - go_w - u * 3, bar - u * 2)
         self.btn_go = Button((self.field.right + u * 2, u, go_w, bar - u * 2), "Zoek", self.do_search,
                              style="accent")
-        self.btn_pop = Button((u * 2, bar + u, u * 30, bar - u * 2), "Populair in Nederland",
+        bw = (w - u * 8) // 3
+        self.btn_pop = Button((u * 2, bar + u, bw, bar - u * 2), "Populair in Nederland",
                               lambda: self.run(lambda: S.popular("NL"), "Populair in Nederland"))
-        self.btn_pop.rect.w = min(int(w * 0.48), self.btn_pop.rect.w * 2)
-        self.btn_pop_be = Button((self.btn_pop.rect.right + u * 2, bar + u, self.btn_pop.rect.w, bar - u * 2),
+        self.btn_pop_be = Button((self.btn_pop.rect.right + u * 2, bar + u, bw, bar - u * 2),
                                  "Populair in België",
                                  lambda: self.run(lambda: S.popular("BE"), "Populair in België"))
+        self.btn_genres = Button((self.btn_pop_be.rect.right + u * 2, bar + u, bw, bar - u * 2), "Genres",
+                                 lambda: app.push(GenreScreen(app, self)))
         top = bar * 2 + u
         kb_h = int(h * 0.45)
         self.kb = Keyboard((0, h - kb_h, w, kb_h), self.on_kb)
@@ -959,7 +1004,7 @@ class SearchScreen(Screen):
         self.list = ListView((u * 2, top + app.fs_small + u * 3, w - u * 4, bottom - top - app.fs_small - u * 4),
                              max(app.fs_normal * 2.6, u * 9), self.draw_row, self.tap_row)
         self.list.set_items(self.results)
-        self.buttons = [self.back, self.btn_go, self.btn_pop, self.btn_pop_be]
+        self.buttons = [self.back, self.btn_go, self.btn_pop, self.btn_pop_be, self.btn_genres]
 
     def draw_row(self, surf, rect, st, i):
         app = self.app
@@ -1190,6 +1235,9 @@ class SettingsScreen(MenuScreen):
             {"label": "Nachtmodus", "sub": night_text(app.lib.state.get("night", 0)), "action": self.next_night},
             {"label": "Thema", "sub": THEMES[app.theme][0], "action": self.next_theme},
             {"label": "Spotify", "sub": app.spotify_text(), "action": lambda: app.push(SpotifyScreen(app))},
+            {"label": "Bediening via telefoon", "sub": app.remote_text(), "action": lambda: app.push(RemoteScreen(app))},
+            {"label": "Bewaarde nummers", "sub": f"{len(app.liked)} nummers · tik op het hartje om er een te bewaren",
+             "action": lambda: app.push(LikedScreen(app))},
             {"label": "Eerder gespeeld", "sub": f"De laatste {len(app.history)} nummers" if app.history
              else "Nummers die je hebt gehoord", "action": lambda: app.push(HistoryScreen(app))},
             {"label": "Zenders beheren", "sub": f"{len(app.lib.stations)} zenders · volgorde en verwijderen",
@@ -1335,6 +1383,247 @@ class PlacePickScreen(MenuScreen):
         self.app.set_weather_place(row["place"])
 
 
+def qr_matrix(text):
+    """QR-code als lijst van rijen met True/False, of None als python3-qrcode ontbreekt."""
+    try:
+        import qrcode
+    except ImportError:
+        return None
+    qr = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    qr.add_data(text)
+    qr.make(fit=True)
+    return qr.get_matrix()
+
+
+class RemoteScreen(Screen):
+    """QR-code en adres om de radio met een telefoon te bedienen, met een koppelcode."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.code = app.remote.new_code() if app.remote else None
+        self._qr_for, self.qr = None, None
+
+    def layout(self, w, h):
+        app = self.app
+        self.back = self.back_button()
+        self.btn_toggle = self.header_button("Uitzetten" if app.remote else "Aanzetten", app.toggle_remote)
+        self.btn_unpair = Button((0, 0, 1, 1), "Alle telefoons ontkoppelen", self.unpair)
+        self.buttons = [self.back, self.btn_toggle, self.btn_unpair]
+
+    def unpair(self):
+        app = self.app
+        app.confirm("Alle telefoons ontkoppelen?", "Elke telefoon moet daarna opnieuw de code invullen.",
+                    "Ontkoppelen", lambda: app.remote and app.remote.unpair_all())
+
+    def tick(self):
+        label = "Uitzetten" if self.app.remote else "Aanzetten"
+        if self.btn_toggle.label != label:
+            self.layout(self.app.w, self.app.h)
+            self.code = self.app.remote.new_code() if self.app.remote else None
+
+    def draw(self, surf):
+        app = self.app
+        u = app.u
+        self.header(surf, "Bediening via telefoon")
+        for b in (self.back, self.btn_toggle):
+            b.draw(surf, app, app.pressed(b.rect))
+        top = app.bar_h + u * 3
+        if not app.remote:
+            blit_text(surf, app.fonts, "Uit", app.fs_large, TEXT, (u * 4, top), bold=True)
+            for i, line in enumerate(wrap(app.fonts.get(app.fs_normal), "Zet dit aan om de radio met je telefoon of "
+                                          "laptop te bedienen via een webpagina op je thuisnetwerk. Er is geen app of "
+                                          "account nodig.", app.w - u * 8, 4)):
+                blit_text(surf, app.fonts, line, app.fs_normal, MUTED, (u * 4, top + app.fs_large * 1.6 + i * app.fs_normal * 1.4))
+            return
+        url = app.remote.url(app.ip)
+        if not url:
+            blit_text(surf, app.fonts, "Geen netwerk", app.fs_large, BAD, (u * 4, top), bold=True)
+            blit_text(surf, app.fonts, "Verbind de radio eerst met wifi of een netwerkkabel.", app.fs_normal, MUTED,
+                      (u * 4, top + app.fs_large * 1.6))
+            return
+        link = f"{url}/?code={self.code}"
+        if self._qr_for != link:
+            self._qr_for, self.qr = link, qr_matrix(link)
+        size = min(app.h - top - u * 4, int(app.w * 0.42))
+        x = u * 4
+        if self.qr:
+            n = len(self.qr)
+            cell = max(1, size // n)
+            box = pygame.Rect(x, top, cell * n, cell * n)
+            pygame.draw.rect(surf, (255, 255, 255), box.inflate(u * 2, u * 2), border_radius=u)
+            for r, row in enumerate(self.qr):
+                for c, on in enumerate(row):
+                    if on:
+                        surf.fill((0, 0, 0), (box.x + c * cell, box.y + r * cell, cell, cell))
+            x = box.right + u * 5
+        tw = app.w - x - u * 3
+        y = top
+        lines = [("1. Scan de code met de camera van je telefoon", app.fs_normal, TEXT, True),
+                 ("of open op je telefoon of laptop:", app.fs_small, MUTED, False),
+                 (url, app.fs_large, ACCENT, True),
+                 ("2. De eerste keer vraagt de pagina om deze code:", app.fs_small, MUTED, False),
+                 (" ".join([self.code[:3], self.code[3:]]) if self.code else "", app.fs_huge, TEXT, True)]
+        for text, size_, col, bold in lines:
+            for line in wrap(app.fonts.get(size_, bold), text, tw, 2):
+                y = blit_text(surf, app.fonts, line, size_, col, (x, y), bold=bold).bottom
+            y += u * 1.5
+        n = len(app.remote.tokens)
+        y = blit_text(surf, app.fonts, f"Gekoppelde telefoons: {n}" if n else "Nog geen telefoon gekoppeld",
+                      app.fs_small, MUTED, (x, y + u)).bottom
+        if n:
+            bw = min(tw, app.fonts.get(app.fs_normal).size(self.btn_unpair.label)[0] + u * 6)
+            self.btn_unpair.rect = pygame.Rect(x, y + u * 2, bw, app.bar_h - u * 2)
+            self.btn_unpair.enabled = True
+            self.btn_unpair.draw(surf, app, app.pressed(self.btn_unpair.rect))
+        else:
+            self.btn_unpair.enabled = False
+
+
+class RemoteAPI:
+    """Wat de webpagina mag vragen en doen. state() en command() lopen in de hoofdlus (zie remote.py)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    def state(self):
+        app = self.app
+        np = app.now_playing()
+        st = np["station"] or {}
+        logo = st.get("favicon") if np["spotify"] else (app.logos.favicon_for(st) if st else None)
+        left = int((app.sleep_until - time.monotonic() + 59) // 60) if app.sleep_until else 0
+        outputs = [{"id": None, "name": "Deze radio", "active": app.player is app.local_player}]
+        current = getattr(app.player, "group", None) or {}
+        outputs += [{"id": g["id"], "name": g["name"], "active": g["id"] == current.get("id")}
+                    for g in app.sonos_groups]
+        song = app.song_title()
+        return {
+            "version": VERSION, "accent": "#%02x%02x%02x" % ACCENT[:3], "light": app.theme == "licht",
+            "now": {"name": np["name"] or "", "title": np["title"] or "", "status": np["status"][0],
+                    "logo": logo or "", "url": "" if np["spotify"] else (app.current_url or ""),
+                    "spotify": np["spotify"]},
+            "icon": app.play_icon(), "can_rewind": app.can_rewind(), "behind": int(app.player.behind),
+            "volume": app.volume(), "song": song, "liked_now": app.is_liked(song),
+            "sleep_steps": SLEEP_STEPS, "sleep_step": SLEEP_STEPS[app.sleep_index] if app.sleep_until else 0,
+            "sleep_left": left, "outputs": outputs,
+            "preset": app.sound_preset(), "presets": [[k, P.PRESETS[k][0]] for k in P.PRESET_ORDER],
+            "stations": [{"name": s["name"], "url": s["url"], "info": s.get("info", ""),
+                          "favicon": s.get("favicon") or ""} for s in app.lib.stations],
+            "liked": [dict(it, index=i) for i, it in reversed(list(enumerate(app.liked)))][:200],
+        }
+
+    def command(self, name, data):
+        app = self.app
+        sts = app.lib.stations
+        if name == "play":
+            if "index" in data and 0 <= int(data["index"]) < len(sts):
+                app.play_station(sts[int(data["index"])])
+            elif isinstance(data.get("station"), dict) and data["station"].get("url"):
+                st = data["station"]
+                app.play_station({k: st[k] for k in ("name", "url", "info", "favicon", "homepage") if k in st})
+        elif name == "toggle":
+            app.toggle_play()
+        elif name == "stop":
+            if app.spotify.active:
+                app.spotify.stop_playback()
+            app.player.stop()
+        elif name in ("next", "prev"):
+            app.step_station(1 if name == "next" else -1)
+        elif name == "volume":
+            app.set_volume(int(data.get("value", app.volume())))
+        elif name == "sleep":
+            app.set_sleep(int(data.get("minutes", 0)))
+        elif name == "output":
+            gid = data.get("id")
+            group = next((g for g in app.sonos_groups if g["id"] == gid), None) if gid else None
+            app.select_output(group)
+        elif name == "rewind":
+            app.rewind(30)
+        elif name == "live":
+            app.go_live()
+        elif name == "like":
+            app.like_current()
+            return {"ok": True, "msg": "Bewaard" if app.is_liked(app.song_title()) else ""}
+        elif name == "unlike":
+            app.unlike(int(data.get("index", -1)))
+        elif name == "preset":
+            app.set_preset(str(data.get("key", "")))
+        elif name == "add":
+            st = data.get("station") or {}
+            ok = isinstance(st, dict) and app.lib.add(st)
+            return {"ok": bool(ok), "msg": "Toegevoegd aan je zenders" if ok else "Staat al in je zenders"}
+        elif name == "custom":
+            st = S.custom_station(data.get("name"), data.get("url"))
+            if not st:
+                return {"ok": False, "msg": "Dat is geen stream-adres (begint met http:// of https://)"}
+            ok = app.lib.add(st)
+            if ok:
+                app.play_station(st)
+            return {"ok": ok, "msg": f"{st['name']} toegevoegd" if ok else "Staat al in je zenders"}
+        elif name == "remove":
+            app.lib.remove(int(data.get("index", -1)))
+        elif name == "move":
+            app.lib.move(int(data.get("index", -1)), 1 if int(data.get("delta", 1)) > 0 else -1)
+        else:
+            return {"ok": False, "msg": "Onbekende opdracht"}
+        return {"ok": True}
+
+    # in de webserver-thread (geen app-gegevens aanraken)
+    def search(self, q):
+        return S.search(q) if q.strip() else []
+
+    def genre(self, tag):
+        return S.by_tag(tag) if tag else []
+
+    def popular(self, cc):
+        return S.popular(cc if cc in ("NL", "BE") else "NL")
+
+    def genres(self):
+        return S.GENRES
+
+    def wifi_scan(self):
+        return SYS.wifi_scan()
+
+    def wifi_connect(self, ssid, password):
+        ok, msg, need = SYS.wifi_connect(ssid, password)
+        return {"ok": ok, "msg": msg, "need_password": need}
+
+
+class GenreScreen(MenuScreen):
+    title = "Genres"
+
+    def __init__(self, app, search):
+        self.search = search
+        super().__init__(app)
+
+    def rows(self):
+        return [{"label": label, "tag": tag} for label, tag in S.GENRES]
+
+    def tap_row(self, i, row, pos, rect):
+        self.app.pop()
+        tag = row["tag"]
+        self.search.set_kb(False)
+        self.search.run(lambda: S.by_tag(tag), row["label"])
+
+
+class LikedScreen(MenuScreen):
+    """Bewaarde nummers: wat je met het hartje hebt vastgelegd."""
+    title = "Bewaarde nummers"
+
+    def rows(self):
+        app = self.app
+        if not app.liked:
+            return [{"label": "Nog niets bewaard",
+                     "sub": "Tik op het hartje naast een nummer om het hier te bewaren"}]
+        return [{"label": it["title"], "sub": f"{it.get('station', '')} · {it.get('date', '')} {it.get('time', '')}",
+                 "index": len(app.liked) - 1 - i} for i, it in enumerate(reversed(app.liked))]
+
+    def tap_row(self, i, row, pos, rect):
+        if "index" not in row:
+            return
+        app = self.app
+        app.confirm("Nummer verwijderen?", row["label"], "Verwijderen", lambda: app.unlike(row["index"]))
+
+
 class SpotifyScreen(MenuScreen):
     """Spotify aan/uit, wat er speelt, en de laatste meldingen (handig als het niet werkt)."""
     title = "Spotify"
@@ -1419,7 +1708,30 @@ class ManageScreen(MenuScreen):
         self.buttons.append(self.btn_reset)
 
     def rows(self):
-        return [{"label": s["name"], "sub": s.get("info", ""), "url": s["url"]} for s in self.app.lib.stations]
+        return [{"label": "Eigen zender toevoegen", "sub": "Met het adres van de stream (bijv. van de website)",
+                 "style": "accent", "add": True}] + \
+            [{"label": s["name"], "sub": s.get("info", ""), "url": s["url"]} for s in self.app.lib.stations]
+
+    def add_custom(self, url="https://", note=None):
+        app = self.app
+        app.push(TextInputScreen(app, "Adres van de stream", value=url, note=note,
+                                 on_ok=lambda u: self._got_url(u)))
+
+    def _got_url(self, url):
+        if not S.custom_station("x", url):
+            self.add_custom(url, "Dat is geen stream-adres (begint met http:// of https://)")
+            return
+        app = self.app
+        app.push(TextInputScreen(app, "Naam van de zender", value="",
+                                 on_ok=lambda name: self._add(name, url)))
+
+    def _add(self, name, url):
+        st = S.custom_station(name, url)
+        if self.app.lib.add(st):
+            self.app.toast(f"{st['name']} toegevoegd")
+            self.app.play_station(st)
+        else:
+            self.app.toast("Staat al in je zenders")
 
     def reset(self):
         self.app.confirm("Standaardlijst terugzetten?", "Je eigen zenders worden vervangen door de standaardlijst.",
@@ -1427,6 +1739,8 @@ class ManageScreen(MenuScreen):
 
     def draw_row(self, surf, rect, row, i):
         super().draw_row(surf, rect, row, i)
+        if row.get("add"):
+            return
         app = self.app
         inner = rect.inflate(-app.u * 0.6, -app.u * 0.6)
         for j, icon in enumerate(("up", "down", "cross")):
@@ -1436,6 +1750,10 @@ class ManageScreen(MenuScreen):
 
     def tap_row(self, i, row, pos, rect):
         app = self.app
+        if row.get("add"):
+            self.add_custom()
+            return
+        i -= 1  # de eerste rij is 'Eigen zender toevoegen'
         rel = rect.right - pos[0]
         if rel < rect.h * 3:
             which = 2 - int(rel // rect.h)
@@ -1581,7 +1899,10 @@ class SoundScreen(MenuScreen):
     def rows(self):
         app = self.app
         local = app.player is app.local_player
-        rows = [{"label": self.status, "info": True}]
+        rows = [{"label": self.status, "info": True},
+                {"label": f"Klank: {P.PRESETS[app.sound_preset()][0]}",
+                 "sub": "Normaal, meer bas, spraak of nacht · voor de radio op dit apparaat",
+                 "action": app.next_preset}]
         for o in self.outputs:
             active = o["active"] and local
             rows.append({"label": o["label"], "sub": ("In gebruik · " if active else "") + o["sub"],
@@ -2192,6 +2513,12 @@ class App:
         self.player = P.Player(os.path.join(runtime, "radio-os-mpv.sock"),
                                volume=self.lib.state.get("volume", 60))
         self.local_player = self.player
+        self.player.af = P.PRESETS[self.sound_preset()][1]
+        self.liked = S.load_liked()
+        self.paused_at = None
+        self.remote = None
+        if self.lib.state.get("remote", True) and not os.environ.get("RADIO_NO_REMOTE"):
+            self.start_remote()
         self.spotify = SP.Spotify(os.path.join(runtime, "radio-os-spotify.jsonl"),
                                   os.path.join(self._log_dir(), "spotify"),
                                   log_path=os.path.join(self._log_dir(), "spotify.log"))
@@ -2446,8 +2773,12 @@ class App:
                     "status": (("Spotify · speelt" if sp.playing else "Spotify · gepauzeerd")
                                + (f" · via {sp.client}" if sp.client else ""), GOOD if sp.playing else MUTED)}
         state = self.player.state
-        if state == P.PLAYING:
-            status = ("Speelt", GOOD)
+        behind = self.player.behind if self.player is self.local_player else 0
+        late = f" · {int(behind // 60)}:{int(behind % 60):02d} achter live" if behind else ""
+        if self.player.paused:
+            status = ("Gepauzeerd" + late, MUTED)
+        elif state == P.PLAYING:
+            status = ("Speelt" + late, GOOD)
         elif state in (P.CONNECTING, P.BUFFERING):
             status = ("Verbinden…" if state == P.CONNECTING else "Bufferen…", ACCENT)
         elif state == P.ERROR:
@@ -2477,9 +2808,117 @@ class App:
             if i >= 0:
                 main.list.ensure_visible(i)
 
+    # ---------------------------------------------------------- bediening via telefoon
+    def start_remote(self):
+        ports = tuple(int(p) for p in os.environ.get("RADIO_REMOTE_PORTS", "80 8080").split())
+        try:
+            r = RM.Remote(RemoteAPI(self), self.lib.state.get("remote_tokens") or [], self.save_remote_tokens, ports)
+        except Exception:
+            log.exception("webpagina starten mislukt")
+            return
+        self.remote = r if r.running else None
+
+    def save_remote_tokens(self, tokens):
+        self.lib.state["remote_tokens"] = list(tokens)
+        self.lib.save_state()
+
+    def toggle_remote(self):
+        on = not self.remote
+        self.lib.state["remote"] = on
+        self.lib.save_state()
+        if on:
+            self.start_remote()
+        elif self.remote:
+            self.remote.close()
+            self.remote = None
+
+    def remote_text(self):
+        if not self.remote:
+            return "Uit"
+        url = self.remote.url(self.ip)
+        return f"Open {url} op je telefoon · tik voor de QR-code" if url else "Aan · wacht op netwerk"
+
+    # ---------------------------------------------------------- pauzeren, terugspoelen, bewaren, klank
+    def play_icon(self):
+        if self.spotify.active:
+            return "stop" if self.spotify.playing else "play"
+        p = self.player
+        if p is self.local_player:
+            return "pause" if p.want_url and not p.paused else "play"
+        return "stop" if p.want_url else "play"
+
+    def can_rewind(self):
+        p = self.player
+        return p is self.local_player and bool(p.want_url) and not self.spotify.active
+
+    def can_go_live(self):
+        return self.can_rewind() and self.player.behind > 0
+
+    def rewind(self, seconds=30):
+        if self.can_rewind():
+            if self.player.paused:
+                self.player.resume()
+            self.player.rewind(seconds)
+
+    def go_live(self):
+        if self.can_rewind():
+            self.player.go_live()
+
+    def song_title(self):
+        if self.spotify.active:
+            return f"{self.spotify.title} – {self.spotify.artists}" if self.spotify.artists else self.spotify.title
+        t = (self.player.title or "").strip()
+        if t and t != self.current_name and not t.lower().startswith(("http://", "https://")):
+            return t
+        return ""
+
+    def is_liked(self, title):
+        return bool(title) and any(it["title"] == title for it in self.liked[-50:])
+
+    def like_current(self):
+        title = self.song_title()
+        if not title:
+            self.toast("Er is geen nummertitel om te bewaren")
+            return
+        if self.is_liked(title):
+            self.toast("Al bewaard")
+            return
+        now = datetime.datetime.now()
+        self.liked.append({"title": title, "station": "Spotify" if self.spotify.active else (self.current_name or ""),
+                           "date": now.strftime("%d-%m-%Y"), "time": now.strftime("%H:%M")})
+        S.save_liked(self.liked)
+        self.toast(f"Bewaard: {title}")
+
+    def unlike(self, index):
+        if 0 <= index < len(self.liked):
+            del self.liked[index]
+            S.save_liked(self.liked)
+
+    def sound_preset(self):
+        key = self.lib.state.get("sound", "normaal")
+        return key if key in P.PRESETS else "normaal"
+
+    def set_preset(self, key):
+        if key not in P.PRESETS:
+            return
+        self.lib.state["sound"] = key
+        self.lib.save_state()
+        self.local_player.set_filter(P.PRESETS[key][1])
+
+    def next_preset(self):
+        cur = self.sound_preset()
+        self.set_preset(P.PRESET_ORDER[(P.PRESET_ORDER.index(cur) + 1) % len(P.PRESET_ORDER)])
+
     def toggle_play(self):
         if self.spotify.active:
             self.spotify.stop_playback()
+            return
+        p = self.player
+        if p.want_url and p is self.local_player:
+            if p.paused:
+                p.resume()
+            else:
+                p.pause()
             return
         if self.player.want_url:
             self.player.stop()
@@ -2552,8 +2991,11 @@ class App:
                 self.player.set_volume(NIGHT_MAX_VOLUME)
 
     def cycle_sleep(self):
+        self.set_sleep(SLEEP_STEPS[(self.sleep_index + 1) % len(SLEEP_STEPS)])
+
+    def set_sleep(self, mins):
         self.end_sleep_fade()
-        self.sleep_index = (self.sleep_index + 1) % len(SLEEP_STEPS)
+        self.sleep_index = SLEEP_STEPS.index(mins) if mins in SLEEP_STEPS else 0
         mins = SLEEP_STEPS[self.sleep_index]
         if mins:
             self.sleep_until = time.monotonic() + mins * 60
@@ -2897,6 +3339,8 @@ class App:
         for ev in pygame.event.get():
             self.handle(ev)
         self.poll_touch()
+        if self.remote:
+            self.remote.process()
         while True:
             try:
                 done, res, err, busy = self._bg_results.get_nowait()
@@ -2924,6 +3368,12 @@ class App:
         self.record_title()
         self.sleep_tick(now)
         self.night_tick()
+        if self.player.paused:
+            self.paused_at = self.paused_at or now
+            if now - self.paused_at > 3600:   # een uur gepauzeerd: helemaal stoppen
+                self.player.stop()
+        else:
+            self.paused_at = None
         self.spotify_tick()
         if self._state_dirty_at and now >= self._state_dirty_at:
             self._state_dirty_at = None
@@ -2993,4 +3443,6 @@ class App:
             if self.player is not self.local_player:
                 self.local_player.shutdown()
             self.spotify.stop()
+            if self.remote:
+                self.remote.close()
             pygame.quit()

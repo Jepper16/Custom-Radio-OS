@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y fonts-dejavu-core shellcheck busybox
-          pip install pygame pyflakes pytest
+          pip install pygame pyflakes pytest qrcode
       - name: Lint
         run: |
           python -m pyflakes app tests tools/*.py live/includes.chroot/usr/lib/radio-os/radio-storage live/includes.chroot/usr/lib/radio-os/spotify-event
@@ -151,6 +151,12 @@ jobs:
             exit 1
           fi
           grep -E "aanraking|invoer:" logs.txt | head -n 8
+      - name: Webpagina voor de telefoon?
+        run: |
+          if ! grep -q "webpagina ok" boot.txt; then
+            echo "::error title=Webpagina (${{ matrix.name }})::$(grep webpagina boot.txt || echo 'geen antwoord')"
+            exit 1
+          fi
       - name: Spotify Connect gestart?
         run: |
           if ! grep -q "Spotify Connect gestart" logs.txt || grep -q "librespot gestopt" logs.txt; then

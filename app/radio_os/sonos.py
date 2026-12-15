@@ -183,6 +183,8 @@ class SonosPlayer:
         self.title = ""
         self.error = ""
         self.want_url = None
+        self.paused = False        # pauzeren kan niet op een Sonos (stoppen wel)
+        self.behind = 0.0
         self._jobs = queue.Queue()
         self._results = queue.Queue()
         self._next_poll = 0.0

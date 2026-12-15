@@ -9,6 +9,8 @@ os.environ["SDL_AUDIODRIVER"] = "dummy"
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp()
 os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
+os.environ["RADIO_NO_REMOTE"] = "1"      # webpagina alleen in de test die erom vraagt
+os.environ["RADIO_REMOTE_PORTS"] = "0"   # willekeurige vrije poort
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
 
 import pygame  # noqa: E402

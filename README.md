@@ -27,13 +27,20 @@ the radio runs from the internal disk, without the stick.
 
 ### Radio
 
-- **Listen**: tap a station. You get previous/next, play/stop and volume.
+- **Listen**: tap a station. You get previous/next, play/pause and volume.
   The title of the song that is playing appears when the station sends it.
+- **Pause and rewind**: pause keeps the stream coming in, so you continue where you were (for example after
+  the doorbell). **↺ 30 s** goes back half a minute; **Live** jumps back to the live broadcast.
+- **Save a song**: tap the heart next to the song title. **Instellingen → Bewaarde nummers** (Saved songs)
+  lists them with station, date and time.
 - **Station logos** in the lists and next to the playing station, fetched from
   [radio-browser.info](https://www.radio-browser.info/) and cached on the device. If radio-browser has
   no logo, the radio takes the icon from the station's own website. Stations without any logo get their initials.
-- **Search stations** by name, or pick from *Popular in the Netherlands/Belgium*. Tap **+** to save a station.
-- **Manage stations**: change the order, delete stations or restore the default list.
+- **Search stations** by name, pick from *Popular in the Netherlands/Belgium* or browse **genres** (pop, jazz,
+  classical, news, 80s, …). Tap **+** to save a station.
+- **Manage stations**: change the order, delete stations, restore the default list, or **add your own station**
+  with the address of its stream.
+- **Sound presets**: normal, more bass, speech, or night (loud passages quieter), under **Instellingen → Geluid**.
 - **Sleep timer** of 15, 30, 60 or 90 minutes. In the last minute the sound fades out slowly;
   the next time you listen, the volume is back where it was.
 - **Autoplay**: after power-on, the last station you picked starts playing right away.
@@ -60,6 +67,18 @@ Under Settings you can choose:
 - **Nieuws** (News): NOS, NU.nl, VRT NWS, BBC News or off.
 - **Klokscherm bij niets doen** (Clock when idle): after 2, 5 or 15 minutes without a touch, a calm, dimmed
   clock with the weather and the current song appears (dimmer at night). Tap to go back.
+
+### Control from your phone
+
+Open **Instellingen → Bediening via telefoon** (Control from your phone) on the radio and scan the QR code with
+your phone's camera, or type the address shown (for example `http://192.168.1.23`) on any phone, tablet or laptop
+in the house. No app and no account: it is a web page served by the radio itself, on your home network only.
+The first time, the page asks for the six-digit code on the radio's screen; after that the phone stays linked.
+**Alle telefoons ontkoppelen** (Unlink all phones) undoes that, and the whole feature can be switched off.
+
+From the phone you can pick and search stations (with the phone's own keyboard), play/pause, rewind, change the
+volume, set the sleep timer, choose this radio or a Sonos, change the sound preset, add your own station, reorder
+or delete stations, see your saved songs and connect the radio to a Wi-Fi network.
 
 ### Spotify
 
@@ -165,6 +184,7 @@ What comes next: see the [roadmap](ROADMAP.md).
 | 3.7 | ✅ | Spotify Connect, themes, logos from the station's website; alarm removed |
 | 3.8 | ⏭️ | Spotify no longer skips through all songs, **Instellingen → Spotify** |
 | 3.9 | ✅ | 3.8, with the librespot fixes made to fit together |
+| 4.0 | | Control from your phone (web page with QR code and pairing code), pause and rewind, save songs, own stations, genres, sound presets |
 
 You can also build it yourself, see [Building it yourself](#building-it-yourself).
 
@@ -302,7 +322,7 @@ at the next boot, from the initramfs, before the system on the disk is in use.
 
 | Folder / file | What |
 |---|---|
-| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), Spotify Connect (`spotify.py`), themes in `ui.py` |
+| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), Spotify Connect (`spotify.py`), control from your phone (`remote.py` and `web/index.html`), themes in `ui.py` |
 | `live/` | Configuration for [live-build](https://live-team.pages.debian.net/live-manual/): package list, hook and system files |
 | `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot, copies the system when installing and downloads updates |
 | `live/includes.chroot/usr/lib/radio-os/radio-os-flash` | Runs in the initramfs at boot: writes a downloaded update over the system and puts the storage partition back |
@@ -319,5 +339,7 @@ at the next boot, from the initramfs, before the system on the disk is in use.
   firmware is included in the image, but very exotic hardware may lack sound or Wi-Fi.
   A network cable, or USB Wi-Fi and USB sound, almost always work.
 - Internet radio only. Real FM reception needs extra hardware, such as an RTL-SDR stick.
+- Sound presets and pause/rewind work on the radio's own speakers; a Sonos plays the stream itself, and
+  Spotify is controlled from the Spotify app.
 - Spotify needs Spotify Premium (a Spotify rule for Connect speakers). While Spotify plays on the radio,
   it always uses the radio's own speakers, even when a Sonos is chosen for the radio.
