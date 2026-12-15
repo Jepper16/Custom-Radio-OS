@@ -148,6 +148,8 @@ A version that is never released (because a test failed) still keeps its number;
 
 Changes to only the README or `docs/` don't start a build and don't need a new version.
 
+What comes next: see the [roadmap](ROADMAP.md).
+
 **Version history** (✅ released, ⏭️ not released, included in the next version):
 
 | Version | | What changed |
