@@ -127,14 +127,42 @@ GitHub Actions builds `radio-os-amd64.iso` automatically on every push
 
 ### Versions
 
-Every change gets its own version number in [`VERSION`](VERSION):
+Every change to the radio gets its own version number in [`VERSION`](VERSION):
 
-- **+1.0** for a big change (for example 1.3 → 2.0),
-- **+0.1** for a small change (for example 1.1 → 1.2).
+- **+1.0** for a big change (for example 2.2 → 3.0: home screen and Sonos),
+- **+0.1** for a small change or a fix (for example 3.8 → 3.9).
 
-The commit title is `Versie X.Y: what was done`, so the runs under Actions read like a changelog.
-After a push to `main`, the workflow builds the ISO, tests it and publishes the release.
+A version that is never released (because a test failed) still keeps its number; the fix gets the next one.
+
+**Template for a push:**
+
+1. Raise the number in `VERSION`.
+2. Commit with the title `Versie X.Y: what was done` (in Dutch), optionally followed by a few lines on what
+   changed and why. Example: `Versie 3.7: Spotify, thema's, logo's van de website; wekker eruit`.
+   The runs under **Actions** then read like a changelog.
+3. Push to `main`.
+4. The workflow runs the app tests, the screen test, builds the ISO and boots it in three virtual machines
+   (BIOS, UEFI and an update of an installed radio, including a tap on a virtual touchscreen and a check that
+   Spotify Connect starts). Only when everything passes is release `vX.Y` published, with the ISO. Radios then
+   find it under **Instellingen → Bijwerken** (Settings → Update).
+
 Changes to only the README or `docs/` don't start a build and don't need a new version.
+
+**Version history** (✅ released, ⏭️ not released, included in the next version):
+
+| Version | | What changed |
+|---|---|---|
+| 1.0–1.2 | ✅ | Radio, stations, search, Wi-Fi, installing on the internal disk; no beeps at start-up |
+| 2.0 | ✅ | Updates without wiping, boot screen, station logos, sound output and Bluetooth, battery indicator |
+| 2.1 | ✅ | Wrong Wi-Fi password: ask again |
+| 2.2 | ✅ | Alarm, weather and date, recently played, brightness, scroll direction |
+| 3.0 | ⏭️ | Home screen (clock, weather, rain radar, news, mini player), Sonos, idle clock, start screen |
+| 3.1 | ✅ | 3.0 plus a fix in the boot test |
+| 3.2–3.5 | ⏭️ | Favourites on the home screen, multiple alarms, fading sleep timer, night mode, touchscreen read directly |
+| 3.6 | ✅ | 3.2–3.5; touch test in the boot test works |
+| 3.7 | ✅ | Spotify Connect, themes, logos from the station's website; alarm removed |
+| 3.8 | ⏭️ | Spotify no longer skips through all songs, **Instellingen → Spotify** |
+| 3.9 | ✅ | 3.8, with the librespot fixes made to fit together |
 
 You can also build it yourself, see [Building it yourself](#building-it-yourself).
 
