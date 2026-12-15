@@ -81,7 +81,9 @@ def qmp(cmd, **args):
 def touch(x, y):
     """Eén tik op het virtuele aanraakscherm; x en y als fractie van het scherm."""
     def mt(kind, axis="x", value=0):
-        return {"type": "mtt", "data": {"type": kind, "slot": 0, "tracking-id": 1, "axis": axis, "value": value}}
+        # loslaten = tracking-id -1 (QEMU geeft het getal ongewijzigd door aan het aanraakscherm)
+        tid = -1 if kind == "end" else 1
+        return {"type": "mtt", "data": {"type": kind, "slot": 0, "tracking-id": tid, "axis": axis, "value": value}}
     r1 = qmp("input-send-event", events=[mt("begin"), mt("data", "x", int(x * 32767)),
                                          mt("data", "y", int(y * 32767)),
                                          {"type": "btn", "data": {"down": True, "button": "touch"}}])
