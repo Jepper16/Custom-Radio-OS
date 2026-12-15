@@ -19,6 +19,10 @@ log = logging.getLogger("radio.spotify")
 LIB = "/usr/lib/radio-os"
 DEVICE_NAME = "Radio OS"
 RESTART_AFTER = (5, 15, 60, 300)   # seconden wachten na een crash (steeds langer)
+SKIP_LIMIT = (4, 20)               # zoveel onspeelbare nummers binnen zoveel seconden: stoppen
+LOG_MAX = 256 * 1024
+REFUSED = ("Spotify geeft de nummers nu niet vrij voor deze luidspreker. Wacht een paar minuten "
+           "en probeer het dan opnieuw.")
 
 
 def find_binary():
@@ -59,6 +63,9 @@ class Spotify:
         self.crashes = 0
         self.restart_at = None
         self._offset = 0
+        self.problem = None          # melding voor het scherm (bijv. nummers geweigerd)
+        self.problem_new = False
+        self._unavailable = []
         self.reset()
 
     @property
@@ -97,6 +104,12 @@ class Spotify:
         self._offset = 0
         self.reset()
         env = dict(os.environ, RADIO_SPOTIFY_EVENTS=self.events_path)
+        if self.log_path:
+            try:
+                if os.path.getsize(self.log_path) > LOG_MAX:
+                    os.truncate(self.log_path, 0)
+            except OSError:
+                pass
         out = open(self.log_path, "ab") if self.log_path else subprocess.DEVNULL
         try:
             self.proc = subprocess.Popen(self.command(), env=env, stdout=out, stderr=subprocess.STDOUT,
@@ -171,7 +184,30 @@ class Spotify:
                 pass
         return out
 
-    def handle(self, ev):
+    def report(self, text):
+        self.problem, self.problem_new = text, True
+        log.warning("Spotify: %s", text)
+
+    def take_problem(self):
+        """Nieuwe melding (één keer), of None."""
+        if self.problem_new:
+            self.problem_new = False
+            return self.problem
+        return None
+
+    def log_tail(self, lines=8):
+        """De laatste regels uit het logboek van librespot (waarschuwingen en fouten)."""
+        try:
+            with open(self.log_path, "rb") as f:
+                f.seek(max(0, os.path.getsize(self.log_path) - 8192))
+                text = f.read().decode("utf-8", "replace")
+        except (OSError, TypeError):
+            return []
+        out = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        return out[-lines:]
+
+    def handle(self, ev, now=None):
+        now = time.monotonic() if now is None else now
         kind = ev.get("player_event", "")
         was = self.playing
         if kind == "session_connected":
@@ -191,10 +227,21 @@ class Spotify:
         elif kind == "playing":
             self.connected = True
             self.playing, self.paused = True, False
+            self.problem = None
+            self._unavailable.clear()
+        elif kind == "audio_key_unavailable":
+            # Spotify weigert de sleutel van dit nummer (librespot stopt dan zelf)
+            self.playing, self.paused = False, False
+            self.report(REFUSED)
         elif kind == "paused":
             self.playing, self.paused = False, True
         elif kind in ("stopped", "unavailable"):
             self.playing, self.paused = False, False
+            if kind == "unavailable":
+                self._unavailable = [t for t in self._unavailable if now - t < SKIP_LIMIT[1]] + [now]
+                if len(self._unavailable) >= SKIP_LIMIT[0]:
+                    self._unavailable.clear()
+                    self.report(REFUSED)
         elif kind == "volume_changed":
             try:
                 self.volume = round(int(ev.get("volume", "0")) * 100 / 65535)

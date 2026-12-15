@@ -1189,7 +1189,7 @@ class SettingsScreen(MenuScreen):
              "action": self.next_idle},
             {"label": "Nachtmodus", "sub": night_text(app.lib.state.get("night", 0)), "action": self.next_night},
             {"label": "Thema", "sub": THEMES[app.theme][0], "action": self.next_theme},
-            {"label": "Spotify", "sub": app.spotify_text(), "action": app.toggle_spotify},
+            {"label": "Spotify", "sub": app.spotify_text(), "action": lambda: app.push(SpotifyScreen(app))},
             {"label": "Eerder gespeeld", "sub": f"De laatste {len(app.history)} nummers" if app.history
              else "Nummers die je hebt gehoord", "action": lambda: app.push(HistoryScreen(app))},
             {"label": "Zenders beheren", "sub": f"{len(app.lib.stations)} zenders · volgorde en verwijderen",
@@ -1333,6 +1333,30 @@ class PlacePickScreen(MenuScreen):
     def tap_row(self, i, row, pos, rect):
         self.app.pop()
         self.app.set_weather_place(row["place"])
+
+
+class SpotifyScreen(MenuScreen):
+    """Spotify aan/uit, wat er speelt, en de laatste meldingen (handig als het niet werkt)."""
+    title = "Spotify"
+
+    def rows(self):
+        app = self.app
+        sp = app.spotify
+        on = app.lib.state.get("spotify", True)
+        rows = [{"label": "Spotify aan" if on else "Spotify uit", "style": "accent" if on else None,
+                 "sub": app.spotify_text(), "action": app.toggle_spotify}]
+        if not sp.available:
+            return rows
+        if sp.problem:
+            rows.append({"label": "Probleem", "sub": sp.problem, "style": "danger"})
+        rows.append({"label": "Zo werkt het",
+                     "sub": f"Open Spotify op je telefoon, tik op het luidsprekericoon en kies '{sp.name}'. "
+                            "Spotify Premium is nodig."})
+        tail = sp.log_tail()
+        if tail:
+            rows.append({"label": "Laatste meldingen van Spotify", "sub": ""})
+            rows += [{"label": line[-90:], "sub": ""} for line in tail]
+        return rows
 
 
 class InputScreen(MenuScreen):
@@ -2405,6 +2429,12 @@ class App:
                     time.sleep(0.5)
             self.run_bg(apply)
             self.toast("Spotify speelt" + (f" via {self.spotify.client}" if self.spotify.client else ""))
+        problem = self.spotify.take_problem()
+        if problem:
+            # niet door de hele wachtrij laten springen: dat maakt de weigering bij Spotify alleen langer
+            self.spotify.stop_playback()
+            self.spotify.problem = problem
+            self.dialog = Dialog(self, "Spotify speelt niet", problem, [("OK", None, "accent")])
 
     def now_playing(self):
         """Wat er nu klinkt, voor de schermen: de radio of Spotify."""

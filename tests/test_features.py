@@ -989,3 +989,40 @@ def test_spotify_in_app(tmp_path, monkeypatch):
         app.spotify.stop()
         app.lib.state["spotify"] = True
         app.lib.save_state()
+
+
+def test_spotify_refused_tracks(tmp_path):
+    """Spotify weigert de nummers (librespot #1649): niet door de wachtrij laten springen."""
+    sp = _fake_spotify(tmp_path)
+    sp.handle({"player_event": "session_connected"})
+    for i in range(3):
+        sp.handle({"player_event": "unavailable"}, now=100 + i)
+    assert sp.take_problem() is None
+    sp.handle({"player_event": "unavailable"}, now=103)
+    assert "Wacht een paar minuten" in sp.take_problem() and sp.take_problem() is None
+    sp.handle({"player_event": "playing"})
+    assert sp.problem is None
+    sp.handle({"player_event": "audio_key_unavailable"})
+    assert sp.take_problem() and not sp.playing
+
+
+def test_spotify_refused_in_app(tmp_path):
+    import json
+    app = make_app()
+    app.spotify = _fake_spotify(tmp_path)
+    app.spotify.start()
+    try:
+        assert _until(lambda: app.spotify.active, app.step)
+        old = app.spotify.proc.pid
+        with open(app.spotify.events_path, "a") as f:
+            f.write(json.dumps({"player_event": "audio_key_unavailable"}) + "\n")
+        assert _until(lambda: app.dialog is not None, app.step)
+        assert app.dialog.title == "Spotify speelt niet" and app.spotify.proc.pid != old
+        app.dialog = None
+        scr = ui.SpotifyScreen(app)
+        app.push(scr)
+        app.step()
+        labels = [r["label"] for r in scr.rows()]
+        assert labels[0] == "Spotify aan" and "Probleem" in labels
+    finally:
+        app.spotify.stop()

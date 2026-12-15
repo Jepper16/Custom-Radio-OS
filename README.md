@@ -67,8 +67,13 @@ The radio appears as **Radio OS** in the Spotify app on your phone, tablet or co
 like a Sonos or a smart speaker). Pick it there and the music plays on the radio; the screen shows the song,
 the artist and the album cover. The volume buttons and the sleep timer work as usual. Tap a station and the
 radio takes over again. Logging in happens on your phone: the radio itself needs no account.
-Spotify only allows this with **Spotify Premium**. It can be switched off under **Instellingen → Spotify**.
-Playback is done by the open-source [librespot](https://github.com/librespot-org/librespot).
+Spotify only allows this with **Spotify Premium**. **Instellingen → Spotify** switches it on or off and shows
+the latest messages from Spotify when something goes wrong.
+Playback is done by the open-source [librespot](https://github.com/librespot-org/librespot). Spotify sometimes
+refuses to release songs to librespot ([librespot#1649](https://github.com/librespot-org/librespot/issues/1649)),
+after which it used to skip through the whole queue in seconds. Radio OS therefore builds librespot with two
+fixes that are not yet in an official release (#1844: ask for song keys calmly and wait after a refusal; #1799:
+stop instead of skipping). If Spotify keeps refusing, the radio stops and says so, instead of skipping.
 
 ### Device and settings
 
