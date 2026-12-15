@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 .pytest_cache/
 live/includes.chroot/usr/lib/radio-os/librespot
+live/includes.chroot/usr/lib/radio-os/piper/
+live/includes.chroot/usr/lib/radio-os/voices/

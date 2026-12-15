@@ -16,11 +16,11 @@ Every item on this roadmap has to fit these rules:
    (BIOS, UEFI, updating an installed radio, touchscreen, Spotify) must pass, or there is no release.
 5. **Updating never wipes anything.** Stations, Wi-Fi, Bluetooth and settings survive every update.
 
-## Where we are: 4.0
+## Where we are: 5.0
 
 Internet radio with a home screen (clock, weather, rain radar, news, favourites), Sonos, Spotify Connect,
 themes, night mode, touchscreen, Bluetooth and updates over the air. Since 4.0 also **control from your phone**
-and everything from phase 4.x below.
+and everything from phase 4.x below, and since 5.0 the **AI radio**.
 
 ---
 
@@ -57,7 +57,20 @@ The biggest wish that fits the principles: use the radio from the sofa without i
 | Sound presets | "More bass", "Speech" and "Night" (loud passages quieter), for the radio on its own speakers. Spotify still to come. |
 | Pause and rewind | Keep the last few minutes of a stream, so you can continue after the doorbell. |
 
-## 5.0: more things you already have
+## 5.0: AI radio ✅ done in 5.0
+
+Your own station with a presenter with an AI voice (Piper, on the radio itself): opening, news every hour with
+the weather, headlines at half past, announcing songs, time, rain warnings and jingles. Music from a station
+of your choice.
+
+| Next for the AI radio | How |
+|---|---|
+| Smarter presenter (optional) | Let a language model write the texts, for people who want to add their own API key. Off by default, so the radio keeps working without an account. |
+| More voices | Extra Dutch and Flemish voices as they become available for Piper. |
+| Traffic | Traffic jams in the morning and evening, if a free source without an account is found. |
+| On Sonos | Presenter and music together on a Sonos speaker. |
+
+## 6.0: more things you already have
 
 Other sources that join in without accounts, like Sonos and Spotify do now.
 
@@ -68,7 +81,7 @@ Other sources that join in without accounts, like Sonos and Spotify do now.
 | **Podcasts** | Follow podcasts by their public feed, no account. Continue where you stopped. |
 | Sonos groups | Group and ungroup Sonos rooms from the radio, volume per room. |
 
-## 6.0: a fuller home screen
+## 7.0: a fuller home screen
 
 | Item | How |
 |---|---|

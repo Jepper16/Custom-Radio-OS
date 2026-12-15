@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import queue
+import subprocess
 import threading
 import time
 
@@ -13,6 +14,7 @@ import pygame
 from . import touch as TOUCH
 from . import spotify as SP
 from . import remote as RM
+from . import airadio as AI
 from . import logos as L
 from . import news as NEWS
 from . import player as P
@@ -1234,6 +1236,8 @@ class SettingsScreen(MenuScreen):
              "action": self.next_idle},
             {"label": "Nachtmodus", "sub": night_text(app.lib.state.get("night", 0)), "action": self.next_night},
             {"label": "Thema", "sub": THEMES[app.theme][0], "action": self.next_theme},
+            {"label": "AI-radio", "sub": f"{AI.config(app.lib.state)['name']} · nieuws, weer en muziek met een AI-stem",
+             "action": lambda: app.push(AIRadioScreen(app))},
             {"label": "Spotify", "sub": app.spotify_text(), "action": lambda: app.push(SpotifyScreen(app))},
             {"label": "Bediening via telefoon", "sub": app.remote_text(), "action": lambda: app.push(RemoteScreen(app))},
             {"label": "Bewaarde nummers", "sub": f"{len(app.liked)} nummers · tik op het hartje om er een te bewaren",
@@ -1525,6 +1529,7 @@ class RemoteAPI:
         elif name == "stop":
             if app.spotify.active:
                 app.spotify.stop_playback()
+            app.stop_ai()
             app.player.stop()
         elif name in ("next", "prev"):
             app.step_station(1 if name == "next" else -1)
@@ -1586,6 +1591,106 @@ class RemoteAPI:
     def wifi_connect(self, ssid, password):
         ok, msg, need = SYS.wifi_connect(ssid, password)
         return {"ok": ok, "msg": msg, "need_password": need}
+
+
+class AIRadioScreen(MenuScreen):
+    title = "AI-radio"
+
+    def cfg(self):
+        return AI.config(self.app.lib.state)
+
+    def change(self, **kw):
+        app = self.app
+        cfg = self.cfg()
+        cfg.update(kw)
+        app.lib.state["ai"] = cfg
+        app.lib.save_state()
+        i = app.lib.index_of(AI.URL)
+        if i >= 0 and app.lib.stations[i]["name"] != cfg["name"]:
+            app.lib.stations[i]["name"] = cfg["name"]
+            app.lib.save_stations()
+        if app.ai:
+            app.ai.cfg.update(cfg)
+            if "voice" in kw:
+                app.ai.voice = AI.Voice(cfg["voice"])
+            if "name" in kw:
+                app.current_name = cfg["name"]
+                app.current_station = dict(app.current_station or {}, name=cfg["name"])
+            if "music" in kw:
+                app.play_station(AI.station(cfg))
+
+    def listen(self):
+        app = self.app
+        app.play_station(AI.station(self.cfg()))
+        while len(app.stack) > 1:
+            app.pop()
+
+    def next_voice(self):
+        keys = AI.Voice.available() or AI.VOICE_ORDER
+        cur = self.cfg()["voice"]
+        self.change(voice=keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else keys[0])
+
+    def sample(self):
+        app = self.app
+        cfg = self.cfg()
+        text = (f"Hallo, ik ben {AI.VOICES[cfg['voice']][0].split(' ')[0]}, de stem van {cfg['name']}. "
+                f"Het is {AI.spoken_time(datetime.datetime.now())}.")
+        out = os.path.join(app._log_dir(), "ai", "voorbeeld.wav")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+
+        def done(res, err):
+            if err:
+                app.toast("De stem werkt niet op dit apparaat", bad=True)
+                return
+            self.sample_proc = subprocess.Popen(["mpv", "--no-config", "--no-video", "--really-quiet",
+                                                 f"--volume={app.player.volume}", res],
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        app.run_bg(lambda: AI.Voice(cfg["voice"]).synth(text, out), done, busy="Stem maken…")
+
+    def rows(self):
+        app = self.app
+        cfg = self.cfg()
+        music = app.ai_music_station(cfg)
+        on = bool(app.ai)
+        rows = [
+            {"label": "Speelt nu" if on else "Nu luisteren", "style": "accent",
+             "sub": "Muziek, nieuws, weer en een presentator met een AI-stem", "action": self.listen},
+            {"label": f"Naam: {cfg['name']}", "sub": "Zo heet je zender (de presentator zegt het ook)",
+             "action": lambda: app.push(TextInputScreen(app, "Naam van je zender", value=cfg["name"],
+                                                        on_ok=lambda n: n.strip() and self.change(name=n.strip())))},
+            {"label": f"Stem: {AI.VOICES[cfg['voice']][0]}", "sub": "Tik om een andere presentator te kiezen",
+             "action": self.next_voice},
+            {"label": "Stem beluisteren", "sub": "Laat de presentator iets zeggen", "action": self.sample},
+            {"label": f"Muziek van: {music['name'] if music else 'geen zender'}",
+             "sub": "Kies een zender met vooral muziek (bijvoorbeeld via Genres)",
+             "action": lambda: app.push(MusicPickScreen(app, lambda st: self.change(music=st["url"])))},
+            {"label": f"Praten: {AI.TALK[cfg['talk']][0]}", "sub": "Hoe vaak de presentator tussen de nummers praat",
+             "action": lambda: self.change(talk=AI.TALK_ORDER[(AI.TALK_ORDER.index(cfg["talk"]) + 1) % 3])},
+            {"label": f"Nieuws elk heel uur: {'aan' if cfg['news'] else 'uit'}",
+             "sub": f"Met het weer · nieuws van {NEWS.source_name(app.lib.state.get('news', 'nos'))}",
+             "action": lambda: self.change(news=not cfg["news"])},
+            {"label": f"Koppen om half: {'aan' if cfg['half'] else 'uit'}", "sub": "De belangrijkste drie koppen",
+             "action": lambda: self.change(half=not cfg["half"])},
+        ]
+        if app.lib.index_of(AI.URL) < 0:
+            rows.append({"label": "Terugzetten in mijn zenders", "action": lambda: app.lib.add(AI.station(cfg))})
+        return rows
+
+
+class MusicPickScreen(MenuScreen):
+    title = "Muziek van"
+
+    def __init__(self, app, on_pick):
+        self.on_pick = on_pick
+        super().__init__(app)
+
+    def rows(self):
+        return [{"label": st["name"], "sub": st.get("info", ""), "station": st}
+                for st in self.app.lib.stations if not AI.is_ai(st["url"])]
+
+    def tap_row(self, i, row, pos, rect):
+        self.app.pop()
+        self.on_pick(row["station"])
 
 
 class GenreScreen(MenuScreen):
@@ -2516,6 +2621,16 @@ class App:
         self.player.af = P.PRESETS[self.sound_preset()][1]
         self.liked = S.load_liked()
         self.paused_at = None
+        self.ai = None
+        self.ai_talking = None
+        self._ai_change_at = None
+        if not self.lib.state.get("ai_added"):
+            # de AI-radio één keer bovenaan de zenders zetten (daarna mag je hem verplaatsen of verwijderen)
+            if self.lib.index_of(AI.URL) < 0:
+                self.lib.stations.insert(0, AI.station(AI.config(self.lib.state)))
+                self.lib.save_stations()
+            self.lib.state["ai_added"] = True
+            self.lib.save_state()
         self.remote = None
         if self.lib.state.get("remote", True) and not os.environ.get("RADIO_NO_REMOTE"):
             self.start_remote()
@@ -2742,6 +2857,7 @@ class App:
     def spotify_tick(self):
         if self.spotify.poll():
             # Spotify begint te spelen: de radio maakt plaats
+            self.stop_ai()
             if self.player.want_url:
                 self.player.stop()
             self.end_sleep_fade()
@@ -2772,6 +2888,18 @@ class App:
                     "playing": sp.playing,
                     "status": (("Spotify · speelt" if sp.playing else "Spotify · gepauzeerd")
                                + (f" · via {sp.client}" if sp.client else ""), GOOD if sp.playing else MUTED)}
+        if self.ai and self.player.want_url:
+            cfg = self.ai.cfg
+            behind = self.player.behind
+            late = f" · {int(behind // 60)}:{int(behind % 60):02d} achter" if behind else ""
+            if self.ai_talking:
+                status = (f"{AI.VOICES[cfg['voice']][0].split(' ')[0]} is aan het woord", ACCENT)
+            elif self.player.paused:
+                status = ("Gepauzeerd", MUTED)
+            else:
+                status = (f"AI-radio · muziek van {self.ai.music['name']}{late}", GOOD)
+            return {"spotify": False, "station": self.current_station, "name": cfg["name"],
+                    "title": self.player.title, "playing": True, "status": status}
         state = self.player.state
         behind = self.player.behind if self.player is self.local_player else 0
         late = f" · {int(behind // 60)}:{int(behind % 60):02d} achter live" if behind else ""
@@ -2796,9 +2924,14 @@ class App:
     def play_station(self, st, save=True):
         if self.spotify.active:
             self.spotify.stop_playback()
-        self.current_url, self.current_name = st["url"], st["name"]
-        self.current_station = st
-        self.player.play(st["url"], st["name"])
+        self.stop_ai()
+        if AI.is_ai(st["url"]):
+            if not self.start_ai(st):
+                return
+        else:
+            self.current_url, self.current_name = st["url"], st["name"]
+            self.current_station = st
+            self.player.play(st["url"], st["name"])
         self.lib.state["last_url"], self.lib.state["last_name"] = st["url"], st["name"]
         if save:
             self.lib.save_state()
@@ -2807,6 +2940,102 @@ class App:
             i = self.lib.index_of(st["url"])
             if i >= 0:
                 main.list.ensure_visible(i)
+
+    # ---------------------------------------------------------- AI-radio
+    def ai_music_station(self, cfg):
+        sts = [s for s in self.lib.stations if not AI.is_ai(s["url"])]
+        for s in sts:
+            if s["url"] == cfg.get("music"):
+                return s
+        for s in sts:
+            if "nieuws" not in (s.get("info") or "").lower():
+                return s
+        return sts[0] if sts else None
+
+    def start_ai(self, st):
+        cfg = AI.config(self.lib.state)
+        music = self.ai_music_station(cfg)
+        if not music:
+            self.toast("Voeg eerst een zender met muziek toe; daar komt de muziek van de AI-radio vandaan")
+            return False
+        if self.player is not self.local_player:
+            self.select_output(None, save=False)
+            self.toast("De AI-radio speelt op deze radio zelf")
+        self.current_url, self.current_name = st["url"], cfg["name"]
+        self.current_station = dict(st, name=cfg["name"])
+        self.ai = AI.AIRadio(cfg, os.path.join(self._log_dir(), "ai"))
+        self.ai.music = music
+        self.ai_talking = None
+        self.player.play(music["url"], music["name"])
+        log.info("AI-radio gestart, muziek van %s", music["name"])
+        return True
+
+    def stop_ai(self):
+        if self.ai:
+            self.ai.close()
+        self.ai = None
+        self.ai_talking = None
+
+    def ai_tick(self, now):
+        ai = self.ai
+        if not ai:
+            return
+        if self.ai_talking:
+            if ai.speaking:
+                return
+            kind, self.ai_talking = self.ai_talking, None
+            ai.done(kind, datetime.datetime.now())
+            if self.player.paused:
+                self.player.resume()
+                # bij aankondigen: het nieuwe nummer opnieuw vanaf het begin laten horen
+                back = min(10.0, now - (self._ai_change_at or now))
+                if kind == "link" and back > 1:
+                    self.player.rewind(back)
+            return
+        if not self.player.want_url or self.player.paused:
+            return
+        title = self.player.title
+        if title and title != ai.title:
+            self._ai_change_at = now
+        ai.song_changed(title)
+        if ai.preparing:
+            return
+        clock = datetime.datetime.now()
+        kind = ai.due(clock)
+        if not kind:
+            return
+        ai.preparing = True
+        wx = self.weather
+        key = self.lib.state.get("news", "nos")
+        key = key if key in NEWS.SOURCES else "nos"
+        cached = list(self.news)
+        source = "de " + NEWS.source_name(key) if key == "nos" else NEWS.source_name(key)
+
+        def work():
+            items = cached
+            if kind in ("news", "headlines"):
+                try:
+                    items = NEWS.fetch(key)
+                except Exception as exc:  # geen internet: dan de koppen die er al zijn
+                    log.info("nieuws voor de AI-radio: %s", exc)
+            text = ai.text(kind, clock, wx, W.describe, items, source)
+            return text, ai.make(kind, text)
+
+        def done(res, err):
+            ai.preparing = False
+            if err or not res:
+                log.warning("AI-radio: %s mislukt: %s", kind, err)
+                ai.done(kind, datetime.datetime.now())
+                return
+            if self.ai is not ai or not self.player.want_url or self.player.paused:
+                ai.done(kind, datetime.datetime.now())
+                return
+            text, wav = res
+            log.info("AI-radio (%s): %s", kind, text)
+            self.player.pause()
+            ai.speak(wav, self.player.volume)
+            self.ai_talking = kind
+        self.run_bg(work, done)
 
     # ---------------------------------------------------------- bediening via telefoon
     def start_remote(self):
@@ -2840,6 +3069,8 @@ class App:
 
     # ---------------------------------------------------------- pauzeren, terugspoelen, bewaren, klank
     def play_icon(self):
+        if self.ai and self.ai_talking:
+            return "pause"
         if self.spotify.active:
             return "stop" if self.spotify.playing else "play"
         p = self.player
@@ -2913,6 +3144,12 @@ class App:
         if self.spotify.active:
             self.spotify.stop_playback()
             return
+        if self.ai and self.ai_talking:
+            # de presentator onderbreken: alles blijft gepauzeerd tot je weer op afspelen tikt
+            self.ai.stop_speech()
+            self.ai.done(self.ai_talking, datetime.datetime.now())
+            self.ai_talking = None
+            return
         p = self.player
         if p.want_url and p is self.local_player:
             if p.paused:
@@ -2922,6 +3159,8 @@ class App:
             return
         if self.player.want_url:
             self.player.stop()
+        elif self.current_url and AI.is_ai(self.current_url):
+            self.play_station(self.current_station or AI.station(AI.config(self.lib.state)))
         elif self.current_url:
             self.player.play(self.current_url, self.current_name)
         elif self.lib.stations:
@@ -2969,6 +3208,7 @@ class App:
         if left <= 0:
             self.sleep_until, self.sleep_index = None, 0
             self.player.stop()
+            self.stop_ai()
             if self.spotify.active:
                 self.spotify.stop_playback()
             self.end_sleep_fade()
@@ -3059,6 +3299,9 @@ class App:
 
     def select_output(self, group, save=True):
         """group=None: deze radio zelf; anders een Sonos-groep."""
+        if group is not None and self.ai:
+            self.toast("De AI-radio speelt alleen op deze radio zelf")
+            return
         old = self.player
         if group is None and old is self.local_player:
             return
@@ -3368,6 +3611,7 @@ class App:
         self.record_title()
         self.sleep_tick(now)
         self.night_tick()
+        self.ai_tick(now)
         if self.player.paused:
             self.paused_at = self.paused_at or now
             if now - self.paused_at > 3600:   # een uur gepauzeerd: helemaal stoppen
@@ -3443,6 +3687,7 @@ class App:
             if self.player is not self.local_player:
                 self.local_player.shutdown()
             self.spotify.stop()
+            self.stop_ai()
             if self.remote:
                 self.remote.close()
             pygame.quit()

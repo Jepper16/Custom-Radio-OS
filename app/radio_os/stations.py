@@ -21,6 +21,8 @@ DEFAULT_STATE = {
     "autoplay": True,
     "scroll_invert": False,
     # Let op: alleen sleutels die hier staan worden na een herstart weer ingelezen.
+    "ai": None,             # AI-radio (zie airadio.py)
+    "ai_added": False,
     "sound": "normaal",     # klankstand (player.PRESETS)
     "remote": True,         # bediening via telefoon (webpagina op het thuisnetwerk)
     "remote_tokens": [],    # gekoppelde telefoons

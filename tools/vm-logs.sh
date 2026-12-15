@@ -19,6 +19,7 @@ trap 'sudo umount "$MNT"' EXIT
   echo "== session.log"; sudo tail -n 60 "$HOME_RW/session.log" 2>&1
   echo "== radio.log"; sudo tail -n 20 "$HOME_RW/radio.log" 2>&1
   echo "== aanraakscherm"; sudo grep -hE 'invoer:|aanraking' "$HOME_RW/radio.log" 2>&1
+  echo "== stem"; sudo grep -h "stem-zelftest" "$HOME_RW/session.log" 2>&1
   echo "== spotify"; sudo grep -hiE 'spotify|librespot' "$HOME_RW/radio.log" 2>&1
   sudo tail -n 15 "$HOME_RW/spotify.log" 2>&1
   echo "== journal"

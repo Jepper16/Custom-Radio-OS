@@ -1194,3 +1194,140 @@ def test_custom_station_and_genres(monkeypatch):
     genres.tap_row(3, genres.rows()[3], (5, 5), pygame.Rect(0, 0, 500, 50))
     assert app.screen is search
     assert _until(lambda: search.results, app.step) and search.results[0]["name"] == "jazz FM"
+
+
+def test_ai_radio_texts():
+    import datetime as dt
+    import random
+    from radio_os import airadio as AI
+    from radio_os import weather as W
+    t = dt.datetime(2026, 12, 15, 14, 21)
+    assert AI.spoken_time(t) == "tien voor half drie" and AI.greeting(t) == "Goedemiddag"
+    assert AI.spoken_time(dt.datetime(2026, 1, 1, 23, 58)) == "twaalf uur"
+    assert AI.greeting(dt.datetime(2026, 1, 1, 7, 0)) == "Goedemorgen"
+    assert AI.song_words("Queen - Bohemian Rhapsody") == "Bohemian Rhapsody van Queen"
+    assert AI.degrees(-1.2) == "min 1 graad" and AI.degrees(8.4) == "8 graden"
+    rain = [("15:00", 0.0), ("15:15", 0.4), ("15:30", 1.1)]
+    assert "rond 15:15 begint het te regenen" in AI.rain_words(rain)
+    assert AI.rain_words([("15:00", 0.5), ("15:15", 0.0)]) == "Het regent nu, rond 15:15 wordt het droog."
+    cfg = AI.config({})
+    sc = AI.Script(cfg, random.Random(1))
+    news = [{"title": "Kabinet presenteert woonplannen", "summary": "Er komen 100.000 huizen bij. Meer volgt."},
+            {"title": "Storm op komst", "summary": ""}]
+    text = sc.news(dt.datetime(2026, 12, 15, 15, 1), news, "de NOS", "Het weer nu: regen, 6 graden.")
+    assert text.startswith("Het is drie uur. Het nieuws, van de NOS.")
+    assert "Er komen 100.000 huizen bij." in text and "Meer volgt" not in text and "Het weer." in text
+    link = sc.link(t, "Queen - Bohemian Rhapsody", "Doe Maar - De Bom", {}, W.describe, False)
+    assert "Bohemian Rhapsody van Queen" in link and "De Bom van Doe Maar" in link
+    assert "Radio OS FM" in sc.intro(t, "")
+
+
+def test_ai_radio_schedule():
+    import datetime as dt
+    import random
+    import tempfile
+    from radio_os import airadio as AI
+    ai = AI.AIRadio(AI.config({}), tempfile.mkdtemp(), voice=object(), rng=random.Random(2))
+    t = dt.datetime(2026, 12, 15, 14, 12)
+    assert ai.due(t) == "intro"
+    ai.done("intro", t)
+    assert ai.due(t + dt.timedelta(minutes=1)) is None
+    for title in ("A - 1", "B - 2", "C - 3", "D - 4"):
+        ai.song_changed(title)
+    assert ai.songs == 3 and ai.prev_title == "C - 3" and ai.title == "D - 4"
+    assert ai.due(t + dt.timedelta(minutes=5)) is None             # te kort na de vorige keer
+    assert ai.due(t + dt.timedelta(minutes=11)) == "link"
+    ai.done("link", t + dt.timedelta(minutes=11))
+    assert ai.due(dt.datetime(2026, 12, 15, 14, 31)) == "headlines"
+    ai.done("headlines", dt.datetime(2026, 12, 15, 14, 31))
+    assert ai.due(dt.datetime(2026, 12, 15, 14, 33)) is None
+    assert ai.due(dt.datetime(2026, 12, 15, 15, 0)) == "news"
+    ai.done("news", dt.datetime(2026, 12, 15, 15, 0))
+    assert ai.due(dt.datetime(2026, 12, 15, 15, 3)) is None
+    # zender zonder titels: na een tijdje toch iets zeggen
+    assert ai.due(dt.datetime(2026, 12, 15, 15, 26)) == "link"
+    ai.cfg["news"] = False
+    assert ai.due(dt.datetime(2026, 12, 15, 16, 0)) == "link"
+
+
+def test_ai_radio_sound(tmp_path):
+    import wave
+    from radio_os import airadio as AI
+
+    class FakeVoice:
+        def synth(self, text, out):
+            with wave.open(out, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(AI.RATE)
+                w.writeframes(b"\x00\x00" * AI.RATE)
+            return out
+    ai = AI.AIRadio(AI.config({}), str(tmp_path), voice=FakeVoice())
+    wav = ai.make("news", "Het nieuws.")
+    with wave.open(wav) as w:
+        assert w.getnframes() > AI.RATE * 1.5                     # jingle + tekst
+
+
+def test_ai_radio_in_app(tmp_path, monkeypatch):
+    import wave
+    from radio_os import airadio as AI
+
+    class FakeVoice:
+        def __init__(self, key="ronnie"):
+            self.key = key
+            self.texts = []
+
+        def synth(self, text, out):
+            self.texts.append(text)
+            with wave.open(out, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(AI.RATE)
+                w.writeframes(b"\x00\x00" * 2000)
+            return out
+    monkeypatch.setattr(AI, "Voice", FakeVoice)
+    monkeypatch.setattr(ui.NEWS, "fetch", lambda key: [{"title": "Testnieuws", "summary": "Iets gebeurd."}])
+    app = make_app()
+    i = app.lib.index_of(AI.URL)
+    assert i >= 0 and app.lib.stations[i]["name"] == "Radio OS FM"         # één keer in de zenders gezet
+    app.play_station(app.lib.stations[i])
+    assert app.ai and app.player.want_url == app.ai.music["url"] and not AI.is_ai(app.player.want_url)
+    app.ai.speech_cmd = lambda wav, vol: ["python3", "-c", "import time; time.sleep(0.4)"]
+    # opening: muziek pauzeert, presentator praat, daarna gaat de muziek verder
+    assert _until(lambda: app.ai_talking == "intro", app.step)
+    assert app.player.paused and "aan het woord" in app.now_playing()["status"][0]
+    assert "Radio OS FM" in app.ai.voice.texts[0]
+    assert _until(lambda: app.ai_talking is None and not app.player.paused, app.step)
+    assert app.now_playing()["name"] == "Radio OS FM" and "muziek van" in app.now_playing()["status"][0]
+    # instellingen: naam en praten
+    scr = ui.AIRadioScreen(app)
+    scr.change(name="Jespers FM", talk="veel")
+    assert app.lib.stations[i]["name"] == "Jespers FM" and app.ai.cfg["talk"] == "veel"
+    assert app.now_playing()["name"] == "Jespers FM"
+    # tussen de nummers
+    app.player.title = "Queen - Bohemian Rhapsody"
+    app.step()
+    app.player.title = "Doe Maar - De Bom"
+    app.step()
+    app.player.title = "Golden Earring - Radar Love"
+    app.ai.last_talk -= __import__("datetime").timedelta(minutes=10)
+    assert _until(lambda: app.ai_talking == "link", app.step)
+    assert "Radar Love van Golden Earring" in app.ai.voice.texts[-1]
+    # onderbreken met de pauzeknop, daarna weer verder
+    app.toggle_play()
+    assert app.ai_talking is None and app.player.paused
+    app.toggle_play()
+    assert not app.player.paused
+    # een andere zender: de AI-radio stopt
+    other = app.lib.stations[(i + 2) % len(app.lib.stations)]
+    app.play_station(other)
+    assert app.ai is None and app.current_url == other["url"]
+    # weer terug, en uit via de slaaptimer
+    app.play_station(app.lib.stations[i])
+    app.sleep_until = 1
+    app.step()
+    assert app.ai is None and app.player.want_url is None
+    app.lib.state["ai"] = None
+    app.lib.save_state()
+    app.lib.stations[i]["name"] = "Radio OS FM"
+    app.lib.save_stations()

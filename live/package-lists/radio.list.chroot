@@ -62,3 +62,6 @@ libpulse0
 
 # bediening via telefoon: QR-code op het scherm
 python3-qrcode
+
+# AI-radio: reservestem als Piper niet werkt
+espeak-ng

@@ -68,6 +68,27 @@ Under Settings you can choose:
 - **Klokscherm bij niets doen** (Clock when idle): after 2, 5 or 15 minutes without a touch, a calm, dimmed
   clock with the weather and the current song appears (dimmer at night). Tap to go back.
 
+### AI radio
+
+Your own station, **Radio OS FM** (rename it as you like), at the top of your station list. A presenter with an
+AI voice does what a real station does:
+
+- an opening with a greeting, the time and the weather;
+- **the news every hour** (from the news source you chose, read in full sentences) with the weather report,
+  and the **top headlines at half past**;
+- between songs: what you just heard and what is coming ("Dat was Bohemian Rhapsody van Queen. En nu: …"),
+  the time, the temperature, the name of the station, a **rain warning** when rain is on its way;
+- a **jingle** before the news and now and then between songs.
+
+The music comes from one of your stations (pick one with mostly music). While the presenter talks the music
+pauses and then continues where it was, so you miss nothing. **Instellingen → AI-radio** sets the name, the
+voice (**Ronnie**, Dutch, or **Nathalie**, Flemish), the music station, how much the presenter talks, and the
+news on the hour and headlines at half past. Tap pause to interrupt the presenter.
+
+The voice is [Piper](https://github.com/rhasspy/piper), a neural text-to-speech that runs on the radio itself:
+no internet needed for the voice, no account. The presenter's texts are put together by the radio from the news,
+the weather and the song titles (not by a chatbot).
+
 ### Control from your phone
 
 Open **Instellingen → Bediening via telefoon** (Control from your phone) on the radio and scan the QR code with
@@ -184,7 +205,8 @@ What comes next: see the [roadmap](ROADMAP.md).
 | 3.7 | ✅ | Spotify Connect, themes, logos from the station's website; alarm removed |
 | 3.8 | ⏭️ | Spotify no longer skips through all songs, **Instellingen → Spotify** |
 | 3.9 | ✅ | 3.8, with the librespot fixes made to fit together |
-| 4.0 | | Control from your phone (web page with QR code and pairing code), pause and rewind, save songs, own stations, genres, sound presets |
+| 4.0 | ✅ | Control from your phone (web page with QR code and pairing code), pause and rewind, save songs, own stations, genres, sound presets |
+| 5.0 | | AI radio: your own station with a presenter (AI voice), news every hour, weather, jingles |
 
 You can also build it yourself, see [Building it yourself](#building-it-yourself).
 
@@ -258,11 +280,15 @@ tools/build-librespot.sh
 ```
 
 ```bash
+tools/fetch-voices.sh
+```
+
+```bash
 tools/build-in-docker.sh
 ```
 
-The first command builds librespot (Spotify Connect) for Debian 13; skip it and the radio simply has no
-Spotify. The result ends up in `out/radio-os-amd64.iso`. If you run Debian yourself, you can also build without Docker:
+The first command builds librespot (Spotify Connect) for Debian 13, the second downloads Piper and the voices
+for the AI radio; skip them and the radio simply has no Spotify or uses a robot voice. The result ends up in `out/radio-os-amd64.iso`. If you run Debian yourself, you can also build without Docker:
 
 ```bash
 sudo apt install live-build debootstrap xorriso squashfs-tools isolinux syslinux-common grub-efi-amd64-bin grub-pc-bin mtools dosfstools cpio
@@ -322,7 +348,7 @@ at the next boot, from the initramfs, before the system on the disk is in use.
 
 | Folder / file | What |
 |---|---|
-| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), Spotify Connect (`spotify.py`), control from your phone (`remote.py` and `web/index.html`), themes in `ui.py` |
+| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), Spotify Connect (`spotify.py`), control from your phone (`remote.py` and `web/index.html`), AI radio (`airadio.py`), themes in `ui.py` |
 | `live/` | Configuration for [live-build](https://live-team.pages.debian.net/live-manual/): package list, hook and system files |
 | `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot, copies the system when installing and downloads updates |
 | `live/includes.chroot/usr/lib/radio-os/radio-os-flash` | Runs in the initramfs at boot: writes a downloaded update over the system and puts the storage partition back |
@@ -339,6 +365,8 @@ at the next boot, from the initramfs, before the system on the disk is in use.
   firmware is included in the image, but very exotic hardware may lack sound or Wi-Fi.
   A network cable, or USB Wi-Fi and USB sound, almost always work.
 - Internet radio only. Real FM reception needs extra hardware, such as an RTL-SDR stick.
+- The AI radio plays on the radio's own speakers (not on a Sonos). The presenter's texts are built from
+  templates, so they vary but do not improvise like a chatbot would.
 - Sound presets and pause/rewind work on the radio's own speakers; a Sonos plays the stream itself, and
   Spotify is controlled from the Spotify app.
 - Spotify needs Spotify Premium (a Spotify rule for Connect speakers). While Spotify plays on the radio,

@@ -73,6 +73,12 @@ jobs:
           key: librespot-dev-15e02e86-pr1844-pr1799-2-trixie
       - name: Spotify Connect (librespot) bouwen
         run: tools/build-librespot.sh
+      - uses: actions/cache@v4
+        with:
+          path: build/voices
+          key: piper-2023.11.14-2-ronnie-nathalie
+      - name: Stemmen voor de AI-radio (Piper)
+        run: tools/fetch-voices.sh
       - name: Bouwen (in Debian-container)
         shell: bash
         run: |
@@ -155,6 +161,12 @@ jobs:
         run: |
           if ! grep -q "webpagina ok" boot.txt; then
             echo "::error title=Webpagina (${{ matrix.name }})::$(grep webpagina boot.txt || echo 'geen antwoord')"
+            exit 1
+          fi
+      - name: Stem van de AI-radio?
+        run: |
+          if ! grep -q "stem-zelftest: ok" logs.txt; then
+            echo "::error title=AI-stem (${{ matrix.name }})::$(grep stem-zelftest logs.txt || echo 'geen uitslag')"
             exit 1
           fi
       - name: Spotify Connect gestart?

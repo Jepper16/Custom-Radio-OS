@@ -50,6 +50,22 @@ LOG="$LOGDIR/session.log"
   echo "installatie-zelftest: code=$? $out"
 ) >>"$LOG" 2>&1 &
 
+# Foutzoeken: spreekt de stem van de AI-radio (Piper) op dit apparaat?
+(
+  sleep 25
+  voice=/usr/lib/radio-os/voices/nl_NL-ronnie-medium.onnx
+  if [ -x /usr/lib/radio-os/piper/piper ] && [ -f "$voice" ]; then
+    if echo "Hallo, dit is een test." | /usr/lib/radio-os/piper/piper --model "$voice" \
+         --output_file "$XDG_RUNTIME_DIR/stem-test.wav" >/dev/null 2>&1 && [ -s "$XDG_RUNTIME_DIR/stem-test.wav" ]; then
+      echo "stem-zelftest: ok"
+    else
+      echo "stem-zelftest: FOUT"
+    fi
+  else
+    echo "stem-zelftest: geen Piper"
+  fi
+) >>"$LOG" 2>&1 &
+
 APP=/usr/lib/radio-os/app/radio.py
 fails=0
 while true; do
