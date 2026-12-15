@@ -1331,3 +1331,86 @@ def test_ai_radio_in_app(tmp_path, monkeypatch):
     app.lib.save_state()
     app.lib.stations[i]["name"] = "Radio OS FM"
     app.lib.save_stations()
+
+
+def test_ai_radio_mix_schedule():
+    import datetime as dt
+    import random
+    import tempfile
+    from radio_os import airadio as AI
+    cfg = AI.config({"ai": {"mix": [{"type": "station", "url": "http://a", "name": "Zender A"},
+                                    {"type": "genre", "tag": "jazz", "name": "Jazz"},
+                                    {"type": "station", "url": "http://weg", "name": "Bestaat niet meer"}],
+                            "switch": 2}})
+    sources = AI.mix_sources(cfg, [{"name": "Zender A", "url": "http://a"}])
+    assert [s["name"] for s in sources] == ["Zender A", "Jazz"]          # verdwenen zender valt weg
+    assert AI.mix_sources(AI.config({}), [], {"name": "B", "url": "http://b"})[0]["name"] == "B"
+    ai = AI.AIRadio(cfg, tempfile.mkdtemp(), voice=object(), rng=random.Random(3))
+    ai.sources = sources
+    t = dt.datetime(2026, 12, 15, 14, 10)
+    ai.done("intro", t)
+    for title in ("A - 1", "B - 2", "C - 3"):
+        ai.song_changed(title)
+    assert ai.on_source == 2
+    assert ai.due(t + dt.timedelta(minutes=2)) == "link" and ai.switching
+    text = ai.text("link", t + dt.timedelta(minutes=2))
+    assert "Jazz" in text and "2 van B" in text
+    ai.on_switched(t + dt.timedelta(minutes=2), "http://jazz1")
+    assert ai.source_index == 1 and ai.on_source == 0 and ai.title is None and ai.recent_urls == ["http://jazz1"]
+    assert ai.next_source()["name"] == "Zender A"
+    # genre: een populaire zender kiezen, liefst niet net gehoord
+    res = [{"name": "J1", "url": "http://jazz1"}, {"name": "J2", "url": "http://jazz2"}]
+    assert AI.pick_station(res, ["http://jazz1"])["name"] == "J2"
+    assert AI.pick_station([], []) is None
+
+
+def test_ai_radio_mix_in_app(monkeypatch):
+    import wave
+    from radio_os import airadio as AI
+
+    class FakeVoice:
+        def __init__(self, key="ronnie"):
+            self.texts = []
+
+        def synth(self, text, out):
+            self.texts.append(text)
+            with wave.open(out, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(AI.RATE)
+                w.writeframes(b"\x00\x00" * 1000)
+            return out
+    monkeypatch.setattr(AI, "Voice", FakeVoice)
+    monkeypatch.setattr(ui.NEWS, "fetch", lambda key: [])
+    monkeypatch.setattr(S, "by_tag", lambda tag: [{"name": "Jazz FM", "url": "http://jazzfm", "info": ""}])
+    app = make_app()
+    first = app.lib.stations[2]
+    scr = ui.AIRadioScreen(app)
+    app.push(scr)
+    mix = ui.MixScreen(app, scr)
+    app.push(mix)
+    assert mix.rows()[1]["label"] == "Nog geen mix"
+    mix.set_mix([{"type": "station", "url": first["url"], "name": first["name"]},
+                 {"type": "genre", "tag": "jazz", "name": "Jazz"}])
+    labels = [r["label"] for r in mix.rows()]
+    assert first["name"] in labels and "Jazz" in labels
+    mix.rows()[0]["action"]()                                             # wisselen na 5 nummers
+    assert AI.config(app.lib.state)["switch"] == 5
+    scr.change(switch=2)
+    app.play_station(app.lib.stations[app.lib.index_of(AI.URL)])
+    assert app.player.want_url == first["url"] and app.ai.music["name"] == first["name"]
+    app.ai.speech_cmd = lambda wav, vol: ["python3", "-c", "import time; time.sleep(0.2)"]
+    assert _until(lambda: app.ai.started and not app.ai_talking and not app.player.paused, app.step)
+    for title in ("A - Een", "B - Twee", "C - Drie"):
+        app.player.title = title
+        app.step()
+    app.ai.last_talk -= __import__("datetime").timedelta(minutes=2)
+    assert _until(lambda: app.ai_talking == "link", app.step)
+    assert "Jazz" in app.ai.voice.texts[-1]
+    # na het praatje komt de muziek van een jazzzender
+    assert _until(lambda: app.player.want_url == "http://jazzfm", app.step)
+    assert app.ai.music["name"] == "Jazz · Jazz FM" and "Jazz · Jazz FM" in app.now_playing()["status"][0]
+    app.stop_ai()
+    app.player.stop()
+    app.lib.state["ai"] = None
+    app.lib.save_state()

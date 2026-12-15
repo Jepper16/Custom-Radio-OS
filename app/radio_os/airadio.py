@@ -34,7 +34,10 @@ VOICES = {
 }
 VOICE_ORDER = ["ronnie", "nathalie", "espeak"]
 DEFAULT = {"name": "Radio OS FM", "voice": "ronnie", "music": None, "talk": "normaal",
-           "news": True, "half": True}
+           "news": True, "half": True, "mix": [], "switch": 3}
+# muziekmix: na zoveel nummers naar de volgende bron (zender of genre)
+SWITCH_STEPS = [2, 3, 5, 8]
+MINUTES_PER_SONG = 4    # zender zonder titels: zo lang telt als één nummer
 # praten: (na zoveel nummers, minstens zoveel minuten na de vorige keer)
 TALK = {"weinig": ("Weinig", 5, 18), "normaal": ("Normaal", 3, 10), "veel": ("Veel", 2, 5)}
 TALK_ORDER = ["weinig", "normaal", "veel"]
@@ -57,7 +60,37 @@ def config(state):
         cfg["talk"] = "normaal"
     if cfg["voice"] not in VOICES:
         cfg["voice"] = "ronnie"
+    if cfg["switch"] not in SWITCH_STEPS:
+        cfg["switch"] = 3
+    cfg["mix"] = [m for m in (cfg.get("mix") or []) if isinstance(m, dict) and m.get("type") in ("station", "genre")]
     return cfg
+
+
+def source_label(src):
+    return src.get("name") or src.get("tag") or src.get("url") or "muziek"
+
+
+def mix_sources(cfg, stations, fallback=None):
+    """De muziekbronnen van de AI-radio: de mix, of anders één zender (oude instelling of de eerste
+    muziekzender). Zenders die niet meer in de lijst staan, vallen weg."""
+    urls = {s["url"]: s for s in stations}
+    out = []
+    for m in cfg.get("mix") or []:
+        if m["type"] == "genre" and m.get("tag"):
+            out.append({"type": "genre", "tag": m["tag"], "name": m.get("name") or m["tag"]})
+        elif m["type"] == "station" and m.get("url") in urls:
+            st = urls[m["url"]]
+            out.append({"type": "station", "url": st["url"], "name": st["name"]})
+    if not out and fallback:
+        out.append({"type": "station", "url": fallback["url"], "name": fallback["name"]})
+    return out
+
+
+def pick_station(results, recent=(), rng=None):
+    """Uit zoekresultaten voor een genre een zender kiezen: een van de populairste, liefst niet net gehoord."""
+    rng = rng or random.Random()
+    good = [r for r in results if r.get("url") and r["url"] not in recent][:10] or [r for r in results if r.get("url")][:10]
+    return rng.choice(good) if good else None
 
 
 def is_ai(url):
@@ -182,6 +215,19 @@ class Script:
         lines += [it["title"].rstrip(".") + "." for it in items[:3]]
         return " ".join(lines)
 
+    def switch(self, t, prev, target, current):
+        """Afkondigen en overstappen naar de volgende bron in de mix."""
+        lines = []
+        if prev:
+            lines.append(self.pick(f"Dat was {song_words(prev)}.", f"Je hoorde {song_words(prev)}."))
+        is_genre = current.get("type") == "genre"
+        lines.append(self.pick(
+            f"Tijd voor iets anders. We gaan verder met {target}.",
+            f"En nu een ander geluid: {target}.",
+            f"Je luistert naar {self.cfg['name']}, en we schakelen over naar {target}.",
+            f"Genoeg {current.get('name', 'hiervan')}, nu {target}!" if is_genre else f"Op naar {target}."))
+        return " ".join(lines)
+
     def link(self, t, prev, new, wx, describe, rain_due):
         """Tussen twee nummers: afkondigen, iets extra's, aankondigen."""
         lines = []
@@ -299,6 +345,12 @@ class AIRadio:
         self.title = None
         self.pending = False           # er is net een nieuw nummer begonnen
         self._n = 0
+        self.sources = []              # muziekmix (zie mix_sources)
+        self.source_index = 0
+        self.on_source = 0             # nummers op de huidige bron
+        self.source_since = None       # datetime: sinds wanneer op deze bron
+        self.switching = False         # het volgende praatje sluit af met een wissel
+        self.recent_urls = []          # zenders die net gespeeld hebben (genres niet steeds dezelfde)
 
     # ------------------------------------------------------------ wanneer
     def song_changed(self, title):
@@ -308,8 +360,32 @@ class AIRadio:
         if self.title:
             self.prev_title = self.title
             self.songs += 1
+            self.on_source += 1
             self.pending = True
         self.title = title
+
+    def next_source(self):
+        return self.sources[(self.source_index + 1) % len(self.sources)] if len(self.sources) > 1 else None
+
+    def switch_due(self, now):
+        """Tijd om naar de volgende bron in de mix te gaan?"""
+        if len(self.sources) < 2:
+            return False
+        every = self.cfg.get("switch", 3)
+        if self.pending and self.on_source >= every:
+            return True
+        mins = (now - self.source_since).total_seconds() / 60 if self.source_since else 0
+        return mins >= every * MINUTES_PER_SONG * 1.5      # zender zonder titels
+
+    def on_switched(self, now, url=None):
+        """De muziek komt nu van de volgende bron."""
+        self.source_index = (self.source_index + 1) % max(1, len(self.sources))
+        self.on_source = 0
+        self.source_since = now
+        self.title = None
+        self.prev_title = None
+        if url:
+            self.recent_urls = (self.recent_urls + [url])[-6:]
 
     def due(self, now):
         """Wat er nu gezegd moet worden: 'intro', 'news', 'headlines', 'link' of None."""
@@ -323,6 +399,9 @@ class AIRadio:
             return "headlines"
         _, every, gap = TALK[self.cfg["talk"]]
         since = (now - self.last_talk).total_seconds() / 60 if self.last_talk else 999
+        if self.switch_due(now) and since >= 1:
+            self.switching = True
+            return "link"
         if self.pending and self.songs >= every and since >= gap:
             return "link"
         if since >= gap * 2.5:           # zender zonder titels: af en toe toch iets zeggen
@@ -335,6 +414,8 @@ class AIRadio:
         self.last_talk = now
         self.pending = False
         self.songs = 0
+        if self.source_since is None:
+            self.source_since = now
         if kind == "news":
             self.last_news = (now.date(), now.hour)
         elif kind == "headlines":
@@ -357,6 +438,9 @@ class AIRadio:
             not self.last_rain or (now - self.last_rain).total_seconds() > 3600)
         if rain_due:
             self.last_rain = now
+        if self.switching and self.next_source():
+            return self.script.switch(now, self.prev_title if self.pending else None,
+                                      source_label(self.next_source()), self.sources[self.source_index])
         return self.script.link(now, self.prev_title if self.pending else None,
                                 self.title if self.pending else None, wx or {}, describe, rain_due)
 

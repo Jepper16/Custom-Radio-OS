@@ -80,8 +80,11 @@ AI voice does what a real station does:
   the time, the temperature, the name of the station, a **rain warning** when rain is on its way;
 - a **jingle** before the news and now and then between songs.
 
-The music comes from one of your stations (pick one with mostly music). While the presenter talks the music
-pauses and then continues where it was, so you miss nothing. **Instellingen → AI-radio** sets the name, the
+The music comes from your stations, or from a **mix of stations and genres**: after every few songs (2, 3, 5 or
+8, your choice) the presenter announces the switch ("Tijd voor iets anders. We gaan verder met jazz.") and the
+music continues from the next source. For a genre the radio picks one of the most popular stations in that
+genre, and not the same one every time. While the presenter talks the music pauses and then continues where it
+was, so you miss nothing. **Instellingen → AI-radio** sets the name, the
 voice (**Ronnie**, Dutch, or **Nathalie**, Flemish), the music station, how much the presenter talks, and the
 news on the hour and headlines at half past. Tap pause to interrupt the presenter.
 
@@ -207,6 +210,7 @@ What comes next: see the [roadmap](ROADMAP.md).
 | 3.9 | ✅ | 3.8, with the librespot fixes made to fit together |
 | 4.0 | ✅ | Control from your phone (web page with QR code and pairing code), pause and rewind, save songs, own stations, genres, sound presets |
 | 5.0 | | AI radio: your own station with a presenter (AI voice), news every hour, weather, jingles |
+| 5.1 | | AI radio: music from a mix of stations and genres, switching after a few songs |
 
 You can also build it yourself, see [Building it yourself](#building-it-yourself).
 

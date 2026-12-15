@@ -1616,8 +1616,16 @@ class AIRadioScreen(MenuScreen):
             if "name" in kw:
                 app.current_name = cfg["name"]
                 app.current_station = dict(app.current_station or {}, name=cfg["name"])
-            if "music" in kw:
+            if "music" in kw or "mix" in kw:
                 app.play_station(AI.station(cfg))
+
+    @staticmethod
+    def mix_text(cfg, music):
+        mix = cfg.get("mix") or []
+        if not mix:
+            return music["name"] if music else "geen zender"
+        names = [AI.source_label(m) for m in mix]
+        return ", ".join(names[:3]) + (f" en nog {len(names) - 3}" if len(names) > 3 else "")
 
     def listen(self):
         app = self.app
@@ -1661,9 +1669,9 @@ class AIRadioScreen(MenuScreen):
             {"label": f"Stem: {AI.VOICES[cfg['voice']][0]}", "sub": "Tik om een andere presentator te kiezen",
              "action": self.next_voice},
             {"label": "Stem beluisteren", "sub": "Laat de presentator iets zeggen", "action": self.sample},
-            {"label": f"Muziek van: {music['name'] if music else 'geen zender'}",
-             "sub": "Kies een zender met vooral muziek (bijvoorbeeld via Genres)",
-             "action": lambda: app.push(MusicPickScreen(app, lambda st: self.change(music=st["url"])))},
+            {"label": f"Muziek: {self.mix_text(cfg, music)}",
+             "sub": f"Een mix van zenders en genres · wisselen na {cfg['switch']} nummers",
+             "action": lambda: app.push(MixScreen(app, self))},
             {"label": f"Praten: {AI.TALK[cfg['talk']][0]}", "sub": "Hoe vaak de presentator tussen de nummers praat",
              "action": lambda: self.change(talk=AI.TALK_ORDER[(AI.TALK_ORDER.index(cfg["talk"]) + 1) % 3])},
             {"label": f"Nieuws elk heel uur: {'aan' if cfg['news'] else 'uit'}",
@@ -1675,6 +1683,72 @@ class AIRadioScreen(MenuScreen):
         if app.lib.index_of(AI.URL) < 0:
             rows.append({"label": "Terugzetten in mijn zenders", "action": lambda: app.lib.add(AI.station(cfg))})
         return rows
+
+
+class MixScreen(MenuScreen):
+    """De muziekmix van de AI-radio: zenders en genres, en na hoeveel nummers hij wisselt."""
+    title = "Muziek van de AI-radio"
+
+    def __init__(self, app, ai_screen):
+        self.ai_screen = ai_screen
+        super().__init__(app)
+
+    def mix(self):
+        return list(AI.config(self.app.lib.state)["mix"])
+
+    def set_mix(self, mix):
+        self.ai_screen.change(mix=mix)
+
+    def rows(self):
+        app = self.app
+        cfg = AI.config(app.lib.state)
+        mix = self.mix()
+        rows = [{"label": f"Wisselen na {cfg['switch']} nummers", "sub": "Tik om te veranderen",
+                 "action": lambda: self.ai_screen.change(
+                     switch=AI.SWITCH_STEPS[(AI.SWITCH_STEPS.index(cfg["switch"]) + 1) % len(AI.SWITCH_STEPS)])}]
+        if not mix:
+            music = app.ai_music_station(cfg)
+            rows.append({"label": "Nog geen mix", "sub": f"De muziek komt nu van {music['name'] if music else 'geen zender'}."
+                         " Voeg zenders of genres toe; de AI-radio wisselt dan tussen die bronnen."})
+        for i, m in enumerate(mix):
+            rows.append({"label": AI.source_label(m), "sub": ("Genre · een populaire zender in dit genre"
+                                                             if m["type"] == "genre" else "Zender") + " · tik om te verwijderen",
+                         "remove": i})
+        rows += [
+            {"label": "Zender toevoegen", "style": "accent",
+             "action": lambda: app.push(MusicPickScreen(app, lambda st: self.set_mix(
+                 self.mix() + [{"type": "station", "url": st["url"], "name": st["name"]}])))},
+            {"label": "Genre toevoegen", "style": "accent",
+             "action": lambda: app.push(GenrePickScreen(app, lambda label, tag: self.set_mix(
+                 self.mix() + [{"type": "genre", "tag": tag, "name": label}])))},
+        ]
+        return rows
+
+    def tap_row(self, i, row, pos, rect):
+        if "remove" in row:
+            def remove(k=row["remove"]):
+                mix = self.mix()
+                if k < len(mix):
+                    del mix[k]
+                    self.set_mix(mix)
+            self.app.confirm("Uit de mix halen?", row["label"], "Verwijderen", remove)
+            return
+        super().tap_row(i, row, pos, rect)
+
+
+class GenrePickScreen(MenuScreen):
+    title = "Genre kiezen"
+
+    def __init__(self, app, on_pick):
+        self.on_pick = on_pick
+        super().__init__(app)
+
+    def rows(self):
+        return [{"label": label, "tag": tag} for label, tag in S.GENRES]
+
+    def tap_row(self, i, row, pos, rect):
+        self.app.pop()
+        self.on_pick(row["label"], row["tag"])
 
 
 class MusicPickScreen(MenuScreen):
@@ -2954,8 +3028,8 @@ class App:
 
     def start_ai(self, st):
         cfg = AI.config(self.lib.state)
-        music = self.ai_music_station(cfg)
-        if not music:
+        sources = AI.mix_sources(cfg, self.lib.stations, self.ai_music_station(cfg))
+        if not sources:
             self.toast("Voeg eerst een zender met muziek toe; daar komt de muziek van de AI-radio vandaan")
             return False
         if self.player is not self.local_player:
@@ -2964,11 +3038,38 @@ class App:
         self.current_url, self.current_name = st["url"], cfg["name"]
         self.current_station = dict(st, name=cfg["name"])
         self.ai = AI.AIRadio(cfg, os.path.join(self._log_dir(), "ai"))
-        self.ai.music = music
+        self.ai.sources = sources
+        self.ai.source_index = len(sources) - 1      # ai_play_source gaat naar de eerste
+        self.ai.music = {"name": AI.source_label(sources[0]), "url": None}
         self.ai_talking = None
-        self.player.play(music["url"], music["name"])
-        log.info("AI-radio gestart, muziek van %s", music["name"])
+        self.ai_play_source()
         return True
+
+    def ai_play_source(self):
+        """De muziek laten komen van de volgende bron in de mix (een genre wordt een zender)."""
+        ai = self.ai
+        src = ai.next_source() or ai.sources[0]
+
+        def play(station):
+            if self.ai is not ai:
+                return
+            if not station:
+                # genre niet bereikbaar: de eerste gewone muziekzender
+                station = self.ai_music_station(ai.cfg)
+                if not station:
+                    return
+            ai.on_switched(datetime.datetime.now(), station["url"])
+            ai.music = {"name": station["name"] if src["type"] == "station" else f"{src['name']} · {station['name']}",
+                        "url": station["url"]}
+            self.player.play(station["url"], station["name"])
+            log.info("AI-radio: muziek van %s", ai.music["name"])
+
+        if src["type"] == "station":
+            play({"name": src["name"], "url": src["url"]})
+        else:
+            recent = list(ai.recent_urls)
+            self.run_bg(lambda: AI.pick_station(S.by_tag(src["tag"]), recent, ai.rng),
+                        lambda res, err: play(None if err else res))
 
     def stop_ai(self):
         if self.ai:
@@ -2985,6 +3086,10 @@ class App:
                 return
             kind, self.ai_talking = self.ai_talking, None
             ai.done(kind, datetime.datetime.now())
+            if ai.switching:
+                ai.switching = False
+                self.ai_play_source()
+                return
             if self.player.paused:
                 self.player.resume()
                 # bij aankondigen: het nieuwe nummer opnieuw vanaf het begin laten horen
@@ -3026,9 +3131,13 @@ class App:
             if err or not res:
                 log.warning("AI-radio: %s mislukt: %s", kind, err)
                 ai.done(kind, datetime.datetime.now())
+                if ai.switching:      # toch wisselen, ook zonder praatje
+                    ai.switching = False
+                    self.ai_play_source()
                 return
             if self.ai is not ai or not self.player.want_url or self.player.paused:
                 ai.done(kind, datetime.datetime.now())
+                ai.switching = False
                 return
             text, wav = res
             log.info("AI-radio (%s): %s", kind, text)
@@ -3149,6 +3258,10 @@ class App:
             self.ai.stop_speech()
             self.ai.done(self.ai_talking, datetime.datetime.now())
             self.ai_talking = None
+            if self.ai.switching:
+                self.ai.switching = False
+                self.ai_play_source()
+                self.player.pause()
             return
         p = self.player
         if p.want_url and p is self.local_player:

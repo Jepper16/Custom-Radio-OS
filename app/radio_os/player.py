@@ -164,6 +164,7 @@ class Player:
         self.error = ""
         self._retry_index = 0
         self._retry_at = None
+        self.paused, self.behind = False, 0.0
         if not self._ensure_running():
             self.state = ERROR
             self.error = self.error or "Speler kon niet starten"
