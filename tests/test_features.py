@@ -1414,3 +1414,77 @@ def test_ai_radio_mix_in_app(monkeypatch):
     app.player.stop()
     app.lib.state["ai"] = None
     app.lib.save_state()
+
+
+def test_composer(tmp_path):
+    import random
+    import wave
+    from radio_os import composer as C
+    assert C.available()
+    info = C.write(str(tmp_path / "stuk.wav"), seed=3, style="lofi", seconds=20)
+    assert info["style"] == "lofi" and info["title"] and 18 <= info["seconds"] <= 30
+    with wave.open(info["path"]) as w:
+        assert w.getnchannels() == 2 and w.getframerate() == C.SR
+        data = w.readframes(w.getnframes())
+    assert max(abs(int.from_bytes(data[i:i + 2], "little", signed=True)) for i in range(0, len(data), 2002)) > 3000
+    a = C.write(str(tmp_path / "a.wav"), seed=1, style="mix", seconds=12)
+    b = C.write(str(tmp_path / "b.wav"), seed=2, style="mix", seconds=12)
+    assert open(a["path"], "rb").read() != open(b["path"], "rb").read()      # elk stuk is nieuw
+    titles = {C.title(random.Random(i)) for i in range(30)}
+    assert len(titles) > 20
+
+
+def test_all_ai_radio(monkeypatch):
+    import wave
+    from radio_os import airadio as AI
+    from radio_os import composer as C
+
+    class FakeVoice:
+        def __init__(self, key="ronnie"):
+            self.texts = []
+
+        def synth(self, text, out):
+            self.texts.append(text)
+            with wave.open(out, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(AI.RATE)
+                w.writeframes(b"\x00\x00" * 1000)
+            return out
+    monkeypatch.setattr(AI, "Voice", FakeVoice)
+    monkeypatch.setattr(ui.NEWS, "fetch", lambda key: [])
+    real_write = C.write
+    monkeypatch.setattr(C, "write", lambda path, seed=None, style="lofi", seconds=150:
+                        real_write(path, seed, style, 10))                     # korte stukken in de test
+    assert AI.song_words("AI-componist - Regen op het raam") == "Regen op het raam, van onze AI-componist"
+    app = make_app()
+    scr = ui.AIRadioScreen(app)
+    row = [r for r in scr.rows() if r["label"].startswith("Alles AI")][0]
+    assert row["label"].endswith("uit")
+    row["action"]()
+    cfg = AI.config(app.lib.state)
+    assert AI.all_ai(cfg) and cfg["mix"] == [{"type": "composer", "style": "mix"}]
+    app.play_station(app.lib.stations[app.lib.index_of(AI.URL)])
+    app.ai.speech_cmd = lambda wav, vol: ["python3", "-c", "import time; time.sleep(0.2)"]
+    # het eerste stuk wordt gemaakt en gespeeld, met een titel
+    assert _until(lambda: app.player.want_url and app.player.want_url.endswith(".wav"), app.step)
+    first = app.player.want_url
+    assert app.player.title.startswith("AI-componist - ") and app.ai.music["name"] == "AI-componist"
+    assert _until(lambda: app.ai.started and not app.ai_talking, app.step)
+    assert _until(lambda: getattr(app.ai, "next_track", None), app.step)   # volgende stuk staat al klaar
+    # stuk afgelopen: het volgende begint meteen
+    app.player.ended = True
+    app.step()
+    assert app.player.want_url != first and app.player.want_url.endswith(".wav")
+    # na een paar stukken kondigt de presentator aan
+    for _ in range(3):
+        app.player.ended = True
+        assert _until(lambda: not app.player.ended and app.ai.title == app.player.title, app.step)
+    app.ai.last_talk -= __import__("datetime").timedelta(minutes=12)
+    app.player.ended = True
+    assert _until(lambda: app.ai_talking == "link", app.step)
+    assert "van onze AI-componist" in app.ai.voice.texts[-1]
+    app.stop_ai()
+    app.player.stop()
+    app.lib.state["ai"] = None
+    app.lib.save_state()

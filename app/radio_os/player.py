@@ -46,6 +46,7 @@ class Player:
         self.paused = False      # gepauzeerd: mpv blijft de stream bufferen (verder luisteren/terugspoelen)
         self.behind = 0.0        # seconden achter live (door pauzeren of terugspoelen)
         self.af = ""             # geluidsfilter van de klankstand
+        self.ended = False       # een bestand (stuk van de AI-componist) is afgelopen
         self.can_pause = True
         self._proc = None
         self._sock = None
@@ -165,6 +166,7 @@ class Player:
         self._retry_index = 0
         self._retry_at = None
         self.paused, self.behind = False, 0.0
+        self.ended = False
         if not self._ensure_running():
             self.state = ERROR
             self.error = self.error or "Speler kon niet starten"
@@ -181,6 +183,10 @@ class Player:
         self.title = ""
         self.paused, self.behind = False, 0.0
         self._command("stop")
+
+    @property
+    def is_file(self):
+        return bool(self.want_url) and not self.want_url.startswith(("http://", "https://"))
 
     def pause(self):
         """Pauzeren; de stream wordt doorgebufferd, zodat je daarna verder luistert waar je was."""
@@ -259,7 +265,8 @@ class Player:
                     self.title = t.strip()
             elif prop == "demuxer-cache-duration" and isinstance(data, (int, float)):
                 # wat er al binnen is maar nog niet gespeeld: zo ver zit je achter live
-                self.behind = float(data) if data > BEHIND_LIVE else 0.0
+                # (niet bij een bestand: dat is in één keer binnen)
+                self.behind = float(data) if data > BEHIND_LIVE and not self.is_file else 0.0
             elif prop == "paused-for-cache" and self.want_url:
                 if data is True:
                     self.state = BUFFERING
@@ -271,7 +278,10 @@ class Player:
             self._retry_index = 0
         elif name == "end-file":
             reason = ev.get("reason")
-            if self.want_url and reason in ("error", "eof"):
+            if self.want_url and self.is_file and reason == "eof":
+                self.ended = True          # de app kiest het volgende stuk
+                self.state = STOPPED
+            elif self.want_url and reason in ("error", "eof"):
                 msg = "Stream onderbroken" if reason == "eof" else "Kan stream niet openen"
                 self._schedule_retry(msg)
         elif name == "_disconnected":

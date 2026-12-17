@@ -65,3 +65,6 @@ python3-qrcode
 
 # AI-radio: reservestem als Piper niet werkt
 espeak-ng
+
+# AI-radio: de AI-componist rekent de muziek uit
+python3-numpy

@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import queue
+import random
 import subprocess
 import threading
 import time
@@ -15,6 +16,7 @@ from . import touch as TOUCH
 from . import spotify as SP
 from . import remote as RM
 from . import airadio as AI
+from . import composer as COMPOSER
 from . import logos as L
 from . import news as NEWS
 from . import player as P
@@ -1660,9 +1662,16 @@ class AIRadioScreen(MenuScreen):
         cfg = self.cfg()
         music = app.ai_music_station(cfg)
         on = bool(app.ai)
+        everything = AI.all_ai(cfg)
         rows = [
             {"label": "Speelt nu" if on else "Nu luisteren", "style": "accent",
              "sub": "Muziek, nieuws, weer en een presentator met een AI-stem", "action": self.listen},
+            {"label": f"Alles AI, ook de muziek: {'aan' if everything else 'uit'}",
+             "sub": "Muziek van de AI-componist: steeds nieuwe stukken, door de radio zelf geschreven"
+             if COMPOSER.available() else "Niet beschikbaar op dit apparaat",
+             "style": "accent" if everything else None,
+             "action": lambda: COMPOSER.available() and self.change(
+                 mix=[] if everything else [{"type": "composer", "style": "mix"}])},
             {"label": f"Naam: {cfg['name']}", "sub": "Zo heet je zender (de presentator zegt het ook)",
              "action": lambda: app.push(TextInputScreen(app, "Naam van je zender", value=cfg["name"],
                                                         on_ok=lambda n: n.strip() and self.change(name=n.strip())))},
@@ -1711,9 +1720,9 @@ class MixScreen(MenuScreen):
             rows.append({"label": "Nog geen mix", "sub": f"De muziek komt nu van {music['name'] if music else 'geen zender'}."
                          " Voeg zenders of genres toe; de AI-radio wisselt dan tussen die bronnen."})
         for i, m in enumerate(mix):
-            rows.append({"label": AI.source_label(m), "sub": ("Genre · een populaire zender in dit genre"
-                                                             if m["type"] == "genre" else "Zender") + " · tik om te verwijderen",
-                         "remove": i})
+            kind = {"genre": "Genre · een populaire zender in dit genre", "composer": "Nieuwe muziek van de radio zelf"
+                    }.get(m["type"], "Zender")
+            rows.append({"label": AI.source_label(m), "sub": kind + " · tik om te verwijderen", "remove": i})
         rows += [
             {"label": "Zender toevoegen", "style": "accent",
              "action": lambda: app.push(MusicPickScreen(app, lambda st: self.set_mix(
@@ -1722,6 +1731,11 @@ class MixScreen(MenuScreen):
              "action": lambda: app.push(GenrePickScreen(app, lambda label, tag: self.set_mix(
                  self.mix() + [{"type": "genre", "tag": tag, "name": label}])))},
         ]
+        if COMPOSER.available():
+            rows.append({"label": "AI-componist toevoegen", "style": "accent",
+                         "sub": "Nieuwe muziek, door de radio zelf geschreven (lofi, ambient of beide)",
+                         "action": lambda: app.push(ComposerStyleScreen(app, lambda style: self.set_mix(
+                             self.mix() + [{"type": "composer", "style": style}])))})
         return rows
 
     def tap_row(self, i, row, pos, rect):
@@ -1734,6 +1748,21 @@ class MixScreen(MenuScreen):
             self.app.confirm("Uit de mix halen?", row["label"], "Verwijderen", remove)
             return
         super().tap_row(i, row, pos, rect)
+
+
+class ComposerStyleScreen(MenuScreen):
+    title = "AI-componist"
+
+    def __init__(self, app, on_pick):
+        self.on_pick = on_pick
+        super().__init__(app)
+
+    def rows(self):
+        return [{"label": COMPOSER.STYLES[k], "style_key": k} for k in COMPOSER.STYLE_ORDER]
+
+    def tap_row(self, i, row, pos, rect):
+        self.app.pop()
+        self.on_pick(row["style_key"])
 
 
 class GenrePickScreen(MenuScreen):
@@ -3064,12 +3093,45 @@ class App:
             self.player.play(station["url"], station["name"])
             log.info("AI-radio: muziek van %s", ai.music["name"])
 
-        if src["type"] == "station":
+        if src["type"] == "composer":
+            ai.on_switched(datetime.datetime.now())
+            self.ai_play_composer(src)
+        elif src["type"] == "station":
             play({"name": src["name"], "url": src["url"]})
         else:
             recent = list(ai.recent_urls)
             self.run_bg(lambda: AI.pick_station(S.by_tag(src["tag"]), recent, ai.rng),
                         lambda res, err: play(None if err else res))
+
+    def ai_play_composer(self, src):
+        """Het volgende stuk van de AI-componist spelen (vooraf gemaakt, anders nu maken)."""
+        ai = self.ai
+        ai.music = {"name": AI.source_label(src), "url": None}
+        ready = getattr(ai, "next_track", None)
+        if ready and ready.get("style_wanted") == src["style"]:
+            ai.next_track = None
+            self._ai_start_track(ai, src, ready)
+            return
+        self.run_bg(lambda: self._ai_make_track(ai, src["style"]),
+                    lambda res, err: res and self._ai_start_track(ai, src, res))
+
+    def _ai_make_track(self, ai, style):
+        ai.track_n = (getattr(ai, "track_n", 0) + 1) % 3
+        path = os.path.join(ai.cache_dir, f"muziek-{ai.track_n}.wav")
+        info = COMPOSER.write(path, seed=random.randrange(2 ** 31), style=style)
+        return dict(info, style_wanted=style)
+
+    def _ai_start_track(self, ai, src, track):
+        if self.ai is not ai or ai.sources[ai.source_index].get("type") != "composer":
+            return
+        self.player.play(track["path"], track["title"])
+        self.player.title = f"{AI.COMPOSER_ARTIST} - {track['title']}"
+        ai.music = {"name": AI.source_label(src), "url": track["path"]}
+        log.info("AI-componist: %s (%s, %s bpm)", track["title"], track["style"], track["bpm"])
+        # alvast het volgende stuk maken
+        ai.next_track = None
+        self.run_bg(lambda: self._ai_make_track(ai, src["style"]),
+                    lambda res, err: res and setattr(ai, "next_track", res))
 
     def stop_ai(self):
         if self.ai:
@@ -3097,6 +3159,18 @@ class App:
                 if kind == "link" and back > 1:
                     self.player.rewind(back)
             return
+        if self.player.ended and ai.sources and ai.sources[ai.source_index].get("type") == "composer":
+            self.player.ended = False
+            if ai.switch_due(datetime.datetime.now()) or (len(ai.sources) > 1 and
+                                                        ai.on_source + 1 >= ai.cfg.get("switch", 3)):
+                # stuk is uit en het is tijd voor een andere bron: eerst afkondigen
+                ai.prev_title, ai.title = ai.title, None
+                ai.songs += 1
+                ai.on_source += 1
+                ai.pending = True
+            else:
+                self.ai_play_composer(ai.sources[ai.source_index])
+                return
         if not self.player.want_url or self.player.paused:
             return
         title = self.player.title

@@ -62,21 +62,43 @@ def config(state):
         cfg["voice"] = "ronnie"
     if cfg["switch"] not in SWITCH_STEPS:
         cfg["switch"] = 3
-    cfg["mix"] = [m for m in (cfg.get("mix") or []) if isinstance(m, dict) and m.get("type") in ("station", "genre")]
+    cfg["mix"] = [m for m in (cfg.get("mix") or []) if isinstance(m, dict)
+                  and m.get("type") in ("station", "genre", "composer")]
     return cfg
 
 
+COMPOSER_ARTIST = "AI-componist"
+
+
+def composer_source(style="mix"):
+    from . import composer
+    return {"type": "composer", "style": style if style in composer.STYLES else "mix",
+            "name": f"AI-componist ({composer.STYLES.get(style, 'mix').split(' ')[0].lower()})"
+            if style != "mix" else "AI-componist"}
+
+
+def all_ai(cfg):
+    mix = cfg.get("mix") or []
+    return bool(mix) and all(m.get("type") == "composer" for m in mix)
+
+
 def source_label(src):
+    if src.get("type") == "composer":
+        return composer_source(src.get("style", "mix"))["name"]
     return src.get("name") or src.get("tag") or src.get("url") or "muziek"
 
 
 def mix_sources(cfg, stations, fallback=None):
     """De muziekbronnen van de AI-radio: de mix, of anders één zender (oude instelling of de eerste
     muziekzender). Zenders die niet meer in de lijst staan, vallen weg."""
+    from . import composer
     urls = {s["url"]: s for s in stations}
     out = []
     for m in cfg.get("mix") or []:
-        if m["type"] == "genre" and m.get("tag"):
+        if m["type"] == "composer":
+            if composer.available():
+                out.append(composer_source(m.get("style", "mix")))
+        elif m["type"] == "genre" and m.get("tag"):
             out.append({"type": "genre", "tag": m["tag"], "name": m.get("name") or m["tag"]})
         elif m["type"] == "station" and m.get("url") in urls:
             st = urls[m["url"]]
@@ -127,6 +149,8 @@ def song_words(title):
     title = (title or "").strip()
     if " - " in title:
         artist, song = title.split(" - ", 1)
+        if artist.strip() == COMPOSER_ARTIST:
+            return f"{song.strip()}, van onze AI-componist"
         if artist.strip() and song.strip():
             return f"{song.strip()} van {artist.strip()}"
     return title

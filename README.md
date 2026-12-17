@@ -80,7 +80,14 @@ AI voice does what a real station does:
   the time, the temperature, the name of the station, a **rain warning** when rain is on its way;
 - a **jingle** before the news and now and then between songs.
 
-The music comes from your stations, or from a **mix of stations and genres**: after every few songs (2, 3, 5 or
+**Fully AI, the music too**: switch on **Alles AI, ook de muziek** (Everything AI, the music too) and the
+music comes from the **AI composer**, which writes and plays new pieces on the radio itself: every piece gets
+its own key, tempo, chords, melody and a made-up title ("Regen op het raam"), in lofi, ambient or both. The
+presenter announces them ("Dat was Kamer met uitzicht, van onze AI-componist"). It is a composing program with
+rules for harmony and rhythm (generative music), not a big neural music model: instrumental, without vocals,
+and it needs no internet. The AI composer can also be one of the sources in a mix.
+
+Otherwise the music comes from your stations, or from a **mix of stations and genres**: after every few songs (2, 3, 5 or
 8, your choice) the presenter announces the switch ("Tijd voor iets anders. We gaan verder met jazz.") and the
 music continues from the next source. For a genre the radio picks one of the most popular stations in that
 genre, and not the same one every time. While the presenter talks the music pauses and then continues where it
@@ -210,7 +217,8 @@ What comes next: see the [roadmap](ROADMAP.md).
 | 3.9 | ✅ | 3.8, with the librespot fixes made to fit together |
 | 4.0 | ✅ | Control from your phone (web page with QR code and pairing code), pause and rewind, save songs, own stations, genres, sound presets |
 | 5.0 | | AI radio: your own station with a presenter (AI voice), news every hour, weather, jingles |
-| 5.1 | | AI radio: music from a mix of stations and genres, switching after a few songs |
+| 5.1 | ✅ | AI radio: music from a mix of stations and genres, switching after a few songs |
+| 5.2 | | Fully AI radio: the AI composer writes new music on the radio itself |
 
 You can also build it yourself, see [Building it yourself](#building-it-yourself).
 
@@ -352,7 +360,7 @@ at the next boot, from the initramfs, before the system on the disk is in use.
 
 | Folder / file | What |
 |---|---|
-| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), Spotify Connect (`spotify.py`), control from your phone (`remote.py` and `web/index.html`), AI radio (`airadio.py`), themes in `ui.py` |
+| `app/radio.py`, `app/radio_os/` | The radio app: screens (`ui.py`), touchscreen read directly from the kernel (`touch.py`), player via mpv IPC (`player.py`), stations and search (`stations.py`), Wi-Fi, sound, power and installation (`system.py`), Sonos over UPnP (`sonos.py`), weather (`weather.py`), news (`news.py`), Spotify Connect (`spotify.py`), control from your phone (`remote.py` and `web/index.html`), AI radio (`airadio.py`) and its composer (`composer.py`), themes in `ui.py` |
 | `live/` | Configuration for [live-build](https://live-team.pages.debian.net/live-manual/): package list, hook and system files |
 | `live/includes.chroot/usr/lib/radio-os/radio-storage` | Creates the storage partition on first boot, copies the system when installing and downloads updates |
 | `live/includes.chroot/usr/lib/radio-os/radio-os-flash` | Runs in the initramfs at boot: writes a downloaded update over the system and puts the storage partition back |
