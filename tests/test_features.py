@@ -1290,6 +1290,7 @@ def test_ai_radio_in_app(tmp_path, monkeypatch):
     app = make_app()
     i = app.lib.index_of(AI.URL)
     assert i >= 0 and app.lib.stations[i]["name"] == "Radio OS FM"         # één keer in de zenders gezet
+    app.lib.state["ai"] = {"news": False, "half": False}   # anders hangt de test af van de klok (nieuws om :00)
     app.play_station(app.lib.stations[i])
     assert app.ai and app.player.want_url == app.ai.music["url"] and not AI.is_ai(app.player.want_url)
     app.ai.speech_cmd = lambda wav, vol: ["python3", "-c", "import time; time.sleep(0.4)"]
@@ -1396,7 +1397,7 @@ def test_ai_radio_mix_in_app(monkeypatch):
     assert first["name"] in labels and "Jazz" in labels
     mix.rows()[0]["action"]()                                             # wisselen na 5 nummers
     assert AI.config(app.lib.state)["switch"] == 5
-    scr.change(switch=2)
+    scr.change(switch=2, news=False, half=False)
     app.play_station(app.lib.stations[app.lib.index_of(AI.URL)])
     assert app.player.want_url == first["url"] and app.ai.music["name"] == first["name"]
     app.ai.speech_cmd = lambda wav, vol: ["python3", "-c", "import time; time.sleep(0.2)"]
@@ -1462,6 +1463,7 @@ def test_all_ai_radio(monkeypatch):
     row = [r for r in scr.rows() if r["label"].startswith("Alles AI")][0]
     assert row["label"].endswith("uit")
     row["action"]()
+    scr.change(news=False, half=False)
     cfg = AI.config(app.lib.state)
     assert AI.all_ai(cfg) and cfg["mix"] == [{"type": "composer", "style": "mix"}]
     app.play_station(app.lib.stations[app.lib.index_of(AI.URL)])

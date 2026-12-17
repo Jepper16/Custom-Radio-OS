@@ -218,7 +218,8 @@ What comes next: see the [roadmap](ROADMAP.md).
 | 4.0 | ✅ | Control from your phone (web page with QR code and pairing code), pause and rewind, save songs, own stations, genres, sound presets |
 | 5.0 | | AI radio: your own station with a presenter (AI voice), news every hour, weather, jingles |
 | 5.1 | ✅ | AI radio: music from a mix of stations and genres, switching after a few songs |
-| 5.2 | | Fully AI radio: the AI composer writes new music on the radio itself |
+| 5.2 | ⏭️ | Fully AI radio: the AI composer writes new music on the radio itself |
+| 5.3 | | 5.2, with the AI radio tests made independent of the time of day |
 
 You can also build it yourself, see [Building it yourself](#building-it-yourself).
 
